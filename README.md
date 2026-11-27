@@ -96,8 +96,13 @@ theme). The "Last update" column on the subscriptions page shows how each list's
 ## ✅ Requirements
 
 - OpenWrt 23.05 or newer (adblock-lean's minimum) with dnsmasq 2.86+, `apk` or `opkg`.
-- About 6 MB free on `/overlay` (+15 MB with `--persist`). The list preset follows the router's RAM, as in adblock-lean:
+- About 6 MB free on `/overlay`; with `--persist` 15 MB more, or 25 MB more with preset huge. An update needs room for
+  the saved list twice; with less, updates keep working from RAM, the saved list is not refreshed and the log says
+  "No room on flash". The list preset follows the router's RAM, as in adblock-lean:
   mini (64 MB), small (128 MB), medium (256 MB), large (512 MB), huge (1 GB: HaGeZi Pro + TIF full).
+- **128 MB or less is tight.** On a 128 MB x86 VM (105 MB usable) preset small left 7 MB free at the lowest during an
+  update, with the DoH proxies running; real routers may have less to spare. The installer therefore does not install
+  the DoH proxies there unless you ask for them (`--doh`; they take about 9 MB).
 - LuCI for the web pages (optional).
 
 > ⚠️ **Tested on one router only:** GL.iNet GL-MT6000 (Flint 2), OpenWrt 25.12.6 with `apk`. Older OpenWrt releases,
@@ -131,6 +136,7 @@ done.
 | `--doh` / `--no-doh` | `apk update` (or `opkg update`), then https-dns-proxy with the three DoH upstreams (config written first, so the package leaves dnsmasq and the firewall alone). An existing config is kept; the installer stops if it lets the package rewrite dnsmasq or the firewall |
 | `--doh-gui` | also `luci-app-https-dns-proxy` to edit the DoH upstreams in LuCI |
 | `--use-doh` / `--keep-dns` | point dnsmasq at the DoH proxies (the default with `--doh`) / leave its upstreams alone |
+| `--doh-watch` / `--no-doh-watch` | while no DoH proxy answers, also use the internet connection's DNS, **not encrypted** (recommended with the proxies, also with `-y`; see [DoH upstreams](#doh-upstreams)) |
 | `--utils` / `--no-utils` | gawk, GNU sed, coreutils-sort: list processing is faster with them |
 | `--preset NAME` | mini, small, medium, large or huge (default: chosen from RAM) |
 | `--lists adguard` | add AdGuard DNS filter and AdGuard Popup Hosts to the preset's HaGeZi lists |
@@ -212,7 +218,10 @@ backup (System → Backup, `sysupgrade -b`) contains, so every such backup inclu
 for 1.6 million domains. Without it backups stay small, and the lists are downloaded again after an upgrade.
 
 A plain `sysupgrade` that keeps the settings drops added packages such as `https-dns-proxy` while dnsmasq still
-forwards to it, so DNS stops working. Give dnsmasq the internet connection's DNS back, then update:
+forwards to it. While "start at boot" is on and the installer added the proxies, the next boot takes their addresses
+out of dnsmasq, which then uses the internet connection's DNS servers (**not encrypted**); to get DoH back, run
+`adblock-lean-plus-update --doh --use-doh`. In any other setup DNS stops working: give dnsmasq the internet
+connection's DNS back, then update:
 
 ```sh
 for p in 5053 5054 5055; do uci -q del_list dhcp.@dnsmasq[0].server="127.0.0.1#$p"; done
@@ -313,6 +322,39 @@ its `bootstrap_dns` addresses only.
 
 To change them: LuCI → Services → HTTPS DNS Proxy (`--doh-gui`), or edit `/etc/config/https-dns-proxy` and
 `/etc/init.d/https-dns-proxy restart`. Keep `dnsmasq_config_update '-'` unless you want the package to rewrite dnsmasq.
+
+**If all three stop answering at once** (a network that blocks DoH, an outage of HTTPS to them): names already in
+dnsmasq's cache still work, new ones time out after 5 s. Filtering keeps working, and DNS comes back by itself within
+seconds once the servers are reachable again (measured on a VM).
+
+The installer offers a **DoH fallback** for that case (`--doh-watch`, recommended with the proxies): every 30 s it looks
+a name up through each proxy; after three checks in a row with no answer dnsmasq also uses the internet connection's DNS
+servers, **not encrypted**, and after three good checks in a row it goes back to DoH only. dnsmasq rereads that one
+server list without restarting. If privacy matters more to you than DNS staying up, answer no (`--no-doh-watch`), or
+turn it off later:
+
+```sh
+/etc/init.d/adblock-lean-doh-watch off
+```
+
+To check whether the proxies answer (`Address:` lines mean yes):
+
+```sh
+nslookup -port=5053 openwrt.org 127.0.0.1
+```
+
+Without the fallback, to use the internet connection's DNS servers (not encrypted) until DoH works again:
+
+```sh
+for p in 5053 5054 5055; do uci -q del_list dhcp.@dnsmasq[0].server="127.0.0.1#$p"; done
+uci -q delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq restart
+```
+
+Back to DoH afterwards:
+
+```sh
+adblock-lean-plus-update --use-doh
+```
 
 ### Lists
 

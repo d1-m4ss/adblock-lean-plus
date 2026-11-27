@@ -11,13 +11,17 @@ Base: upstream `lynxthecat/adblock-lean`, branch `next-version`, commit `1c1346e
 | AdGuard `.example.com^` rules become `example.com` (no `*.` wildcard entries): on a GL.iNet GL-MT6000 with dnsmasq 2.93, 7 wildcard `local=/*.x/` lines in a 567k-domain blockset raised the average uncached lookup from ~78 ms to ~210 ms; removing them restored ~78 ms | — | `abl-process.sh` |
 | Faster AdGuard conversion: fast path for `||domain^`, second pass only when the list has `badfilter`/`important` rules (PRO++: 29 s → 16 s with busybox awk) | — | `abl-process.sh` |
 | All formats: strip UTF-8 BOM, drop lines starting with `!` or `[` (`[Adblock Plus]` headers) and cosmetic rules (`example.com##.ad`) | #210, #195 | `abl-process.sh` |
-| With `deduplication=1`, the block lists are deduplicated together with their part index (`print_set_parts ... tag`, `dedup_count_uniq`), so each list's count of entries no other list has is logged (`Entries no other list has:`) for the web interface; same output, +8 s for 2M entries on a GL-MT6000 | — | `abl-process.sh`, `tests/test-uniq-count.sh` |
+| With `deduplication=1`, the block lists are deduplicated together with their part index (`print_set_parts ... tag`, `dedup_count_uniq`), so each list's count of entries no other list has is logged (`Entries no other list has:`) for the web interface; the entries are written in the order dnsmasq sorts them (length ascending, then name descending, allowlist lines first), which shortens the DNS gap while dnsmasq loads (GL-MT6000, 1.66M domains: ~2 s instead of ~9 s); +8 s for 2M entries on a GL-MT6000 (measured before the new sort key) | — | `abl-process.sh`, `tests/test-uniq-count.sh` |
 | Hagezi `-onlydomains` URL check no longer rejects NRD/DGA lists | #225 | `abl-process.sh` |
 | Local block/allow lists are processed once (as raw), not once per list format | — | `abl-process.sh` |
 | Early boot script `/etc/init.d/adblock-lean-early` (START=18, before dnsmasq): restores the conf-script of a persistent blockset whose md5 matches, so dnsmasq filters from its own start. `boot-cs.<id>` is saved only after the blockset passed the active checks, dropped on install failure, on `rm_blockset_config` and uninstall; blocksets without a config or with changed conf-dirs are not restored; the state check accepts the 'loaded by the early script, no RAM metadata yet' state (`11010`); the script is rewritten on start when its template changes | #226 | `adblock-lean`, `abl-manage.sh` |
 | `/lib/upgrade/keep.d/adblock-lean` while enabled: sysupgrade with kept settings preserves scripts, config, enabled state and the early boot script; also the LuCI pages, the list status, the `boot-cs.<id>` files and a persistent blockset dir that is on the root filesystem (one on another mount survives by itself), so the early boot script filters from the first boot | #124, #211 | `adblock-lean` |
+| Early boot script: if `https-dns-proxy`, added by the installer, is gone (a firmware upgrade without added packages), its servers (and `noresolv`) are removed from dnsmasq before it starts; it also empties the DoH watchdog's server list | — | `adblock-lean`, `tests/test-dns-fallback.sh` |
+| A blockset whose test domains get no answer, while dnsmasq itself answers and none of them is blocked, is kept (the upstream DNS is down); before, it was removed together with the persistent file | — | `abl-manage.sh`, `tests/test-dns-fallback.sh` |
+| Managed persistent blockset: the previous file stays on flash during an update (its backup is a copy), the new one is written as `.new` and renamed over it; with no room for both it is used from RAM and the previous file stays for the next boot. The persistent metadata file and `boot-cs.<id>` are replaced by a rename too (a hard reset left an empty metadata file, and the persistent blockset was then removed) | — | `abl-process.sh`, `abl-manage.sh`, `adblock-lean`, `tests/test-persist-write.sh` |
+| At boot, a blockset which dnsmasq already loaded through the early boot script is checked without stopping and restarting dnsmasq (the DNS gap happened twice) | — | `abl-manage.sh`, `adblock-lean`, `tests/test-boot-load.sh` |
 | `ABL_UPD_CHANNEL=local-fork`: upstream update check off, `update` refuses to run (it would replace the fork) | — | `adblock-lean` |
-| Tests: `tests/test-list-conv.sh`, `tests/test-list-retry.sh`, `tests/test-uniq-count.sh` (run with busybox; `tools/ci.sh` of the repository runs them all) | — | `tests/` |
+| Tests: `tests/test-*.sh` (run with busybox; `tools/ci.sh` of the repository runs them all) | — | `tests/` |
 
 ## List status for the web interface
 
@@ -40,6 +44,14 @@ answer that was not a list (a web page) a good answer on the retry still counted
 `adblock-lean-plus-update`, `adblock-lean-plus-uninstall` and the installer's two notes (that it added the DoH
 proxies, and which time server exceptions it added) are listed in `/lib/upgrade/keep.d/adblock-lean`, so they survive
 a firmware upgrade.
+
+## DoH watchdog (installer option)
+
+`etc/adblock-lean/doh-watch.sh` with the init script `doh-watch.init` (installed as
+`/etc/init.d/adblock-lean-doh-watch`): while no https-dns-proxy proxy answers a real query (3 checks in a row, 30 s
+apart), the DNS servers of the internet connection are written to a dnsmasq servers-file and dnsmasq rereads it
+(SIGHUP, no restart); removed again after 3 good checks. Not part of adblock-lean itself
+(`tests/test-doh-watch.sh`).
 
 ## First start with a managed persistent blockset
 
