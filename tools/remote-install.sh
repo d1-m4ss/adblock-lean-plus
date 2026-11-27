@@ -4,11 +4,12 @@
 # install.sh runs it from the unpacked repository (on the router), or copies the files to
 # /tmp/adblock-lean-plus-install over SSH and runs it from there.
 set -u
-GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE='' INSTANCE='' PRESET='' LISTS=''
+GUI='' DOH='' DOH_GUI='' USE_DOH='' DOH_WATCH='' UTILS='' PERSIST='' START='' ENABLE='' INSTANCE='' PRESET='' LISTS=''
 UPGRADE=0 DRY=0 YES=0
 for kv in "$@"; do
 	case "$kv" in
 		GUI=|GUI=[01]|DOH=|DOH=[01]|DOH_GUI=|DOH_GUI=[01]|USE_DOH=|USE_DOH=[01]|UTILS=|UTILS=[01]) eval "$kv" ;;
+		DOH_WATCH=|DOH_WATCH=[01]) eval "$kv" ;;
 		PERSIST=|PERSIST=[01]|START=|START=[01]|ENABLE=|ENABLE=[01]|UPGRADE=[01]|DRY=[01]|YES=[01]|LISTS=|LISTS=adguard) eval "$kv" ;;
 		PRESET=|PRESET=mini|PRESET=small|PRESET=medium|PRESET=large|PRESET=huge) eval "$kv" ;;
 		INSTANCE=*) INSTANCE=${kv#INSTANCE=}; case "$INSTANCE" in *[!A-Za-z0-9_]*) echo "bad instance name"; exit 1 ;; esac ;;
@@ -18,6 +19,7 @@ done
 STAGE=$(cd "$(dirname "$0")/.." && pwd)
 CFG=/etc/adblock-lean
 SVC=/etc/init.d/adblock-lean
+WATCH=/etc/init.d/adblock-lean-doh-watch
 DOH_CFG=/etc/config/https-dns-proxy
 DHCP_BAK=/tmp/adblock-lean-plus-dhcp.bak
 AG=https://adguardteam.github.io/HostlistsRegistry/assets
@@ -57,6 +59,29 @@ ask() {
 		eval "UNASKED_$1=1"
 	fi
 	eval "$1=\$_a"
+}
+
+# whether installing the DoH proxies is recommended (rec=1/0); 1: other resolvers set up 2: MemTotal in KB
+doh_default() {
+	rec=1; [ -z "$1" ] || rec=0
+	# MemTotal of a 128 MB router is about 105-125 MB
+	[ "$2" -ge $(( 160 * 1024 )) ] && return 0
+	rec=0
+	[ -z "${DOH:-}" ] || return 0 # asked for or declined on the command line
+	say "    note: $(($2 / 1024)) MB of RAM is tight (a 128 MB VM had 7 MB free at the lowest during an update with preset small);"
+	say "          the DoH proxies need about 9 MB more, so they are not installed unless you ask for them (--doh)"
+}
+
+# an installed DoH fallback and no option given: stays on, or stays off if the user turned it off
+watch_default() {
+	[ -z "$DOH_WATCH" ] || return 0
+	if "$WATCH" enabled; then DOH_WATCH=1; else DOH_WATCH=keep; fi
+}
+
+# the DoH fallback's script and init script (a plain cp would give an installed init script the source's mode)
+watch_files() {
+	cp "$STAGE/adblock-lean/etc/adblock-lean/doh-watch.sh" "$CFG/" &&
+	cp "$STAGE/adblock-lean/etc/adblock-lean/doh-watch.init" "$WATCH" && chmod 755 "$WATCH"
 }
 
 pkg_installed() {
@@ -303,7 +328,7 @@ if [ "$doh_present" = 1 ]; then
 	[ -n "$DOH" ] || DOH=0
 	[ "$DOH_GUI" = 1 ] && DOH=1
 else
-	rec=1; [ -z "$others" ] || rec=0
+	doh_default "$others" "$mem_kb"
 	ask DOH "$rec" 0 "Install DoH proxies (Cloudflare, AdGuard unfiltered, Quad9)?"
 fi
 if [ "$DOH" = 1 ]; then
@@ -332,6 +357,16 @@ if [ "$DOH" = 1 ] || [ "$doh_present" = 1 ]; then
 else
 	[ "$USE_DOH" != 1 ] || die "--use-doh needs https-dns-proxy: add --doh"
 	USE_DOH=0
+fi
+# DoH fallback (doh-watch.sh): only where dnsmasq relies on the proxies
+watch_present=0; [ -e "$WATCH" ] && watch_present=1
+if [ "$watch_present" = 1 ]; then
+	watch_default
+elif [ "$USE_DOH" = 1 ] || { { [ "$DOH" = 1 ] || [ "$doh_present" = 1 ]; } && uses_doh; }; then
+	ask DOH_WATCH 1 0 "While no DoH proxy answers, also use the internet connection's DNS (not encrypted)?"
+else
+	[ "$DOH_WATCH" != 1 ] || say "    --doh-watch skipped: dnsmasq does not use the DoH proxies"
+	DOH_WATCH=0
 fi
 if [ "$USE_DOH" = 0 ] && local_only && [ -n "$(ntp_missing)" ]; then
 	say "    the time server names ($(echo $(ntp_missing))) are resolved only through the local proxies: after a long"
@@ -384,6 +419,10 @@ if [ "$USE_DOH" = 1 ]; then t='switch to the DoH proxies'
 elif { [ "$DOH" = 1 ] || [ "$doh_present" = 1 ]; } && uses_doh; then t='already the DoH proxies'
 else t=unchanged; fi
 row "dnsmasq upstreams" "$t"
+if [ "$DOH_WATCH" = 1 ]; then row "DoH fallback" "$([ "$watch_present" = 1 ] && echo update || echo install)"
+elif [ "$DOH_WATCH" = keep ]; then row "DoH fallback" "turned off, stays off"
+elif [ "$watch_present" = 1 ]; then row "DoH fallback" remove
+fi
 [ "$NTPFIX" != 1 ] || row "time server names" "add a plain-DNS exception"
 [ "$have_cfg" = 1 ] || row "blocklists" "preset '$PRESET'${LISTS:+ + AdGuard lists}, kept on flash: $(yn "$PERSIST")"
 if [ -z "$missing_utils" ]; then t='already installed'
@@ -396,7 +435,8 @@ if [ "$enabled" = 1 ]; then t='already enabled'; else t=$(yn "$ENABLE"); [ "${UN
 row "start at boot" "$t"
 
 need_kb=6000
-[ "$PERSIST" = 1 ] && need_kb=$((need_kb + 15000))
+# a saved blocklist needs room twice during an update
+[ "$PERSIST" = 1 ] && { need_kb=$((need_kb + 15000)); [ "$PRESET" != huge ] || need_kb=$((need_kb + 10000)); }
 [ "$UTILS" = 1 ] && need_kb=$((need_kb + 3000))
 free_kb=$(df -Pk /overlay 2>/dev/null | awk 'END { print $4 }')
 case "$free_kb" in ''|*[!0-9]*) die "can not read the free space on /overlay" ;; esac
@@ -513,6 +553,32 @@ elif [ "$NTPFIX" = 1 ]; then
 	step "DNS settings"
 	change_dns ntp
 	[ $? != 1 ] || failed="$failed time-servers"
+fi
+
+if [ "$DOH_WATCH" = keep ]; then
+	step "DoH fallback"
+	# turned off by the user: only the files are updated
+	if watch_files; then
+		say "  turned off, stays off; to turn it on: run the installer with --upgrade --doh-watch"
+	else
+		say "  WARNING: could not update the DoH fallback files"; failed="$failed doh-fallback"
+	fi
+elif [ "$DOH_WATCH" = 1 ]; then
+	step "DoH fallback"
+	watch_files && "$WATCH" enable && "$WATCH" restart >/dev/null 2>&1
+	if [ $? = 0 ]; then
+		say "  while no DoH proxy answers, dnsmasq also uses the internet connection's DNS; turn off: $WATCH off"
+	else
+		say "  WARNING: could not set up the DoH fallback"; failed="$failed doh-fallback"
+	fi
+elif [ "$watch_present" = 1 ]; then
+	step "DoH fallback"
+	if "$WATCH" off; then
+		rm -f "$WATCH" "$CFG/doh-watch.sh" "$CFG/doh-fallback-servers"
+		say "  removed"
+	else
+		say "  WARNING: '$WATCH off' failed"; failed="$failed doh-fallback"
+	fi
 fi
 
 if [ "$START" = 1 ]; then

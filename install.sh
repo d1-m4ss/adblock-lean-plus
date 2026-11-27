@@ -12,6 +12,8 @@
 #   --doh / --no-doh          https-dns-proxy with three DoH upstreams (Cloudflare, AdGuard unfiltered, Quad9)
 #   --doh-gui / --no-doh-gui  also luci-app-https-dns-proxy (LuCI page for the DoH upstreams); --doh-gui implies --doh
 #   --use-doh / --keep-dns    point dnsmasq at the DoH proxies (default with --doh) / leave its upstreams alone
+#   --doh-watch / --no-doh-watch  while no DoH proxy answers, let dnsmasq also use the internet connection's DNS
+#                  (not encrypted); recommended with the proxies, turn off if privacy matters more than DNS staying up
 #   --utils / --no-utils      gawk, GNU sed, coreutils-sort: faster list processing
 # Blocklists (new installation):
 #   --instance N   dnsmasq instance to filter (default: the only one; required when there are several)
@@ -40,7 +42,7 @@ usage() { sed -n '2,/^set -eu$/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 # empty = not given: asked in a terminal
-GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE=''
+GUI='' DOH='' DOH_GUI='' USE_DOH='' DOH_WATCH='' UTILS='' PERSIST='' START='' ENABLE=''
 INSTANCE='' PRESET='' LISTS='' UPGRADE=0 DRY=0 YES=0 HOST=''
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -52,6 +54,8 @@ while [ $# -gt 0 ]; do
 		--no-doh-gui) DOH_GUI=0 ;;
 		--use-doh) USE_DOH=1 ;;
 		--keep-dns) USE_DOH=0 ;;
+		--doh-watch) DOH_WATCH=1 ;;
+		--no-doh-watch) DOH_WATCH=0 ;;
 		--utils) UTILS=1 ;;
 		--no-utils) UTILS=0 ;;
 		--instance) INSTANCE=${2:?--instance needs a name}; shift ;;
@@ -82,7 +86,7 @@ for f in $FILES; do
 	[ -e "$HERE/$f" ] || { echo "missing $f: run install.sh from a full checkout" >&2; exit 1; }
 done
 
-set -- "GUI=$GUI" "DOH=$DOH" "DOH_GUI=$DOH_GUI" "USE_DOH=$USE_DOH" "UTILS=$UTILS" "INSTANCE=$INSTANCE" "PRESET=$PRESET" \
+set -- "GUI=$GUI" "DOH=$DOH" "DOH_GUI=$DOH_GUI" "USE_DOH=$USE_DOH" "DOH_WATCH=$DOH_WATCH" "UTILS=$UTILS" "INSTANCE=$INSTANCE" "PRESET=$PRESET" \
 	"LISTS=$LISTS" "PERSIST=$PERSIST" "START=$START" "ENABLE=$ENABLE" "UPGRADE=$UPGRADE" "DRY=$DRY" "YES=$YES"
 
 # no router address: we are on the router, install from this directory
