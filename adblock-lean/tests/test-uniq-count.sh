@@ -39,13 +39,13 @@ tagged() {
 }
 
 rm -f "${T}/uniq_stats"
-check "every domain once, sorted" "$(tagged | dedup_count_uniq)" \
-"a.com
-a.com-cdn.net
-b.com
-only10.org
+check "every domain once, in dnsmasq's order (length ascending, then name descending)" "$(tagged | dedup_count_uniq)" \
+"b.com
+a.com
+x.a.com
 shared.com
-x.a.com"
+only10.org
+a.com-cdn.net"
 
 check "per-list counts: duplicates inside one list count once, a domain in two lists is unique to none" \
 	"$(sort "${T}/uniq_stats")" \
@@ -70,11 +70,11 @@ check "number-like entries are compared as text: none lost" \
 	"$(printf '%s\n' '0 1' '00 1' '000 2' '1.1 1' '1.10 2' '1e2 1' '100 2' | dedup_count_uniq)" \
 "0
 00
-000
-1.1
-1.10
+1e2
 100
-1e2"
+1.1
+000
+1.10"
 check "number-like entries: counts" "$(sort "${T}/uniq_stats")" \
 "1 4
 2 3"
@@ -103,6 +103,9 @@ check "backend: a log without unique counts (deduplication off, older engine)" "
 https://example.com/list.txt|12 KiB|1042|
 /etc/adblock-lean/local-allowlist-01|0 B|0|"
 
+check "allowlist lines are written before the block entries (they would otherwise break dnsmasq's order)" \
+	"$(${AWK_CMD} '/Blockset generation pipeline/ { on = 1 } on && /\$\{pack_cmd\} allow/ { a = NR }
+		on && /print_set_parts "\$\{block_indexes\}"/ { b = NR } END { print (a && b && a < b) }' "${PROC}")" "1"
 if [ "${fails}" = 0 ]
 then
 	echo "PASS ${n}/${n}"

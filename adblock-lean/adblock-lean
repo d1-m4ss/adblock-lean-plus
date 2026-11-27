@@ -951,6 +951,11 @@ mk_upgrade_keep_file()
 			"${ABL_CFG_DIR:?}/99-abl-hotplug.sh" \
 			"${ABL_CFG_DIR:?}/luci-subscriptions" \
 			"${ABL_CFG_DIR:?}/doh-added-by-installer" \
+			"${ABL_CFG_DIR:?}/doh-watch.sh" \
+			"${ABL_CFG_DIR:?}/doh-fallback-servers" \
+			"/etc/init.d/adblock-lean-doh-watch" \
+			"/etc/rc.d/S18adblock-lean-doh-watch" \
+			"/etc/rc.d/K05adblock-lean-doh-watch" \
 			"${ABL_CFG_DIR:?}/ntp-exceptions-added-by-installer" \
 			"/usr/sbin/adblock-lean-plus-update" \
 			"/usr/sbin/adblock-lean-plus-uninstall" \
@@ -986,10 +991,49 @@ mk_early_boot_script()
 	# Runs before dnsmasq (START=19): puts the conf-scripts of persistent blocksets saved by adblock-lean
 	# back into the dnsmasq conf-dirs, so dnsmasq loads the last blockset at its own start.
 	# A blockset file whose md5 does not match the saved one is skipped: dnsmasq then starts without it.
+	# Also: if https-dns-proxy set up by the installer is gone (a firmware upgrade without the added packages) while
+	# dnsmasq still forwards to its ports, those servers are removed so that dnsmasq uses the DNS servers of the
+	# internet connection.
 	START=18
+	doh_fallback()
+	(
+		set -f
+		# only the setup of the adblock-lean-plus installer: another resolver may listen on such a port
+		[ -f @CFG_DIR@/doh-added-by-installer ] || exit 0
+		[ -x "${DOH_INIT:-/etc/init.d/https-dns-proxy}" ] && exit 0
+		ports="$(uci -q show https-dns-proxy | sed -n "s/^https-dns-proxy\.[^.]*\.listen_port='\([0-9]*\)'$/\1/p")"
+		[ -n "${ports}" ] || exit 0
+		changed=
+		for sec in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p')
+		do
+			removed='' plain=''
+			for s in $(uci -q get "dhcp.${sec}.server")
+			do
+				for port in ${ports}
+				do
+					case "${s}" in "127.0.0.1#${port}"|"::1#${port}")
+						uci -q del_list "dhcp.${sec}.server=${s}" && removed="${removed} ${s}"
+						continue 2
+					esac
+				done
+				case "${s}" in '/#/'*) plain=1 ;; /*) ;; *) plain=1; esac
+			done
+			[ -n "${removed}" ] || continue
+			[ -n "${plain}" ] || uci -q delete "dhcp.${sec}.noresolv"
+			changed=1
+			logger -t adblock-lean-early -p user.warn "https-dns-proxy is not installed: removed its servers${removed}" \
+				"from dnsmasq '${sec}', which now uses the DNS servers of the internet connection. To get DoH back," \
+				"run the adblock-lean-plus installer again with --upgrade --doh --use-doh."
+		done
+		[ -z "${changed}" ] || uci commit dhcp
+	)
 	boot()
 	{
 		local f conf_dirs file md5 set_id conf_dir cfg cfg_dirs
+		doh_fallback
+		# DNS servers the DoH watchdog added before a power cut or an upgrade: dnsmasq starts with DoH only
+		# (emptied in place, as dnsmasq's jail mounts that very file)
+		[ -s @CFG_DIR@/doh-fallback-servers ] && : > @CFG_DIR@/doh-fallback-servers
 		for f in @CFG_DIR@/boot-cs.*
 		do
 			[ -f "${f}" ] || continue
@@ -1043,6 +1087,9 @@ update_boot_cs()
 		boot_cs="${ABL_CFG_DIR:?}/boot-cs.${1:?}"
 	if [ "${4}" = 1 ] || [ -z "${3}" ] || ! is_persist "${2}" "${1}"
 	then
+		# in RAM only because the flash had no room for the new file: the previous file on flash and its
+		# conf-script stay for the next boot
+		is_included "${1}" "${KEPT_FLASH_IDS}" && return 0
 		rm -f "${boot_cs}"
 		return 0
 	fi
@@ -1054,7 +1101,9 @@ update_boot_cs()
 	[ -n "${cs_src}" ] && [ -f "${cs_src}" ] || { rm -f "${boot_cs}"; return 0; }
 	new_content="$(printf '#conf_dirs: %s\n#file: %s\n#md5: %s\n' "${5}" "${2}" "${3}"; cat "${cs_src}")" || return 1
 	[ -f "${boot_cs}" ] && [ "$(cat "${boot_cs}")" = "${new_content}" ] && return 0
-	printf '%s\n' "${new_content}" > "${boot_cs}"
+	# renamed over the previous file once on flash (the hidden name is not matched by the early boot script)
+	printf '%s\n' "${new_content}" > "${boot_cs%/*}/.${boot_cs##*/}.new" && sync &&
+	mv -f "${boot_cs%/*}/.${boot_cs##*/}.new" "${boot_cs}" && sync
 }
 
 rc_disable()
@@ -1456,7 +1505,7 @@ dmsq_stop_restart_shared()
 	local rv instance d_instances dmsq_instances cmd_pr cmd_fail set_id d_fail_ids \
 		cmd="${1}" set_ids="${2}" d_ok_ids_out_var="${3:-_}" instances_out_var="${4:-_}"
 
-	export -n R_PROCESSED=
+	export -n R_PROCESSED= DMSQ_TOUCHED=1
 	clear_vars "${instances_out_var}" "${d_ok_ids_out_var}"
 
 	case "${cmd}" in
@@ -2737,6 +2786,7 @@ do_start()
 	# global vars which may be set in set_blockset_env()
 	BLOCKSETS_TO_INSTALL=
 	BLOCKSETS_TO_GEN=
+	KEPT_FLASH_IDS=
 
 	local CUR_CMD=start \
 		FAIL_STOP_REQ=1 \
@@ -2780,6 +2830,8 @@ do_start()
 	debug_msg "BLOCKSETS_TO_GEN:${BLOCKSETS_TO_GEN};BLOCKSETS_TO_INSTALL:${BLOCKSETS_TO_INSTALL};"
 
 	rm_conf_scripts "${set_ids}"
+	# dnsmasq still holds what it loaded; set again whenever dnsmasq is stopped or restarted from here on
+	DMSQ_TOUCHED=
 
 	# Initial values of BLOCKSETS_TO_INSTALL, BLOCKSETS_TO_GEN are set by set_blocksets_env()
 
@@ -2816,7 +2868,11 @@ do_start()
 		do
 			local bl_pr="blockset file from backup{}"
 			get_params "${set_id}" bk_path bk_cnt final_compr_to_file install_path
-			if [ -f "${bk_path}" ] && [ -n "${bk_cnt}" ]
+			if use_kept_flash_file "${set_id}"
+			then
+				log_msg -fb "${set_id}" "" "Using the previous blockset file{}, still on flash."
+				add2list BLOCKSETS_TO_INSTALL "${set_id}"
+			elif [ -f "${bk_path}" ] && [ -n "${bk_cnt}" ]
 			then
 				log_msg -fb "${set_id}" "" "Preparing to restore ${bl_pr}."
 

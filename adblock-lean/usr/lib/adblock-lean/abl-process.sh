@@ -859,6 +859,151 @@ gen_set_parts()
 	return ${sched_rv}
 }
 
+# Makes the backup of the current file of a blockset before a new one is generated (sets params bk_path, bk_cnt).
+# A managed persistent file is copied to RAM and stays on flash until the new file replaces it (KEPT_FLASH_IDS), so a
+# reset or a full flash during the update still leaves it for the early boot script; other files are moved.
+# 1: blockset ID
+make_blockset_backup()
+{
+	local cur_path cur_cnt cur_persist_path cur_persist_cnt bk_path_prev bk_cnt_prev bk_ext bk_path bk_cnt file_to_bk \
+		bk_copy bk_copy_ext \
+		set_id="${1:?}"
+	get_params "${set_id}" cur_path cur_cnt cur_persist_path cur_persist_cnt bk_path_prev=bk_path bk_cnt_prev=bk_cnt bk_ext
+	bk_cnt=
+	bk_path=
+	file_to_bk=
+
+	if [ -n "${bk_path_prev}" ] && [ -n "${bk_cnt_prev}" ] && [ -f "${bk_path_prev}" ]
+	then
+		bk_path=${bk_path_prev}
+		bk_cnt=${bk_cnt_prev}
+	elif [ -n "${cur_path}" ] && [ -n "${cur_cnt}" ] && [ -f "${cur_path}" ]
+	then
+		file_to_bk=${cur_path}
+		bk_cnt=${cur_cnt}
+	elif [ -n "${cur_persist_path}" ] && [ -n "${cur_persist_cnt}" ] && [ -f "${cur_persist_path}" ]
+	then
+		file_to_bk=${cur_persist_path}
+		bk_cnt=${cur_persist_cnt}
+	fi
+
+	[ -n "${file_to_bk}" ] && [ -f "${file_to_bk}" ] || file_to_bk=
+
+	if [ -n "${file_to_bk}" ] &&
+		is_persist "${file_to_bk}" "${set_id}" &&
+		is_dir_writable "${set_id}" "${file_to_bk%/*}"
+	then
+		# a managed persistent file is copied, not moved: it stays on flash until the new file replaces it, so
+		# a reset or a full flash during the update still leaves it for the early boot script
+		bk_path="${BK_SET_BASE_PATH:?}-${set_id}${bk_ext}"
+		split_path _ _ bk_copy_ext "${file_to_bk}"
+		bk_copy="${BK_SET_BASE_PATH:?}-${set_id}-copy${bk_copy_ext:+".${bk_copy_ext}"}"
+		reg_action -fb "${set_id}" "" "Creating backup of current blockset file{}."
+		if cp "${file_to_bk}" "${bk_copy}" &&
+			mv_blockset "${bk_copy}" "${bk_path}" "${INTERM_COMPR_TO_FILE}" "${set_id}"
+		then
+			add2list KEPT_FLASH_IDS "${set_id}"
+			eval "KEPT_FLASH_PATH_${set_id}=\"\${file_to_bk}\""
+		else
+			# no room in RAM for a copy: the file on flash stays and is itself the fallback
+			rm -f "${bk_copy}"
+			reg_fail "Failed to create backup of current blockset file '${file_to_bk}'."
+			bk_path=
+			add2list KEPT_FLASH_IDS "${set_id}"
+			eval "KEPT_FLASH_PATH_${set_id}=\"\${file_to_bk}\""
+		fi
+	elif [ -n "${file_to_bk}" ] &&
+		is_dir_writable "${set_id}" "${file_to_bk%/*}"
+	then
+		bk_path="${BK_SET_BASE_PATH:?}-${set_id}${bk_ext}"
+		reg_action -fb "${set_id}" "" "Creating backup of current blockset file{}."
+		mv_blockset "${file_to_bk}" "${bk_path}" "${INTERM_COMPR_TO_FILE}" "${set_id}" ||
+		{
+			reg_fail "Failed to create backup of current blockset file '${file_to_bk}'."
+			rm_if_writable "${set_id}" "${file_to_bk}"
+			bk_path=
+			bk_cnt=
+		}
+	elif [ -n "${file_to_bk}" ]
+	then
+		# for persistent blockset in 'manual' mode, the original file is used as a backup
+		bk_path="${file_to_bk}"
+	elif [ -z "${bk_path}" ]
+	then
+		reg_msg -2 -fb "${set_id}" "No existing blockset file found{}."
+	fi
+	set_params "${set_id}" bk_path bk_cnt
+}
+
+# Removes the files of the previous blocksets before generation, and unloads those to stop to free memory; a
+# persistent file kept on flash (KEPT_FLASH_IDS) and its metadata stay.
+# 1: blockset IDs 2: blockset IDs to stop
+rm_previous_blocksets()
+{
+	local rpb_ids rpb_kept
+	# (rm_blocksets and do_stop take all blocksets when given none)
+	subtract_a_from_b "${KEPT_FLASH_IDS}" "${1}" rpb_ids
+	subtract_a_from_b "${rpb_ids}" "${1}" rpb_kept
+	[ -z "${rpb_ids}" ] || KEEP_BK=1 KEEP_MNGD_PERSIST=0 rm_blocksets "${rpb_ids}"
+	[ -z "${rpb_kept}" ] || KEEP_BK=1 KEEP_MNGD_PERSIST=1 rm_blocksets "${rpb_kept}"
+	subtract_a_from_b "${KEPT_FLASH_IDS}" "${2}" rpb_ids
+	subtract_a_from_b "${rpb_ids}" "${2}" rpb_kept
+	[ -z "${rpb_ids}" ] || KEEP_BK=1 KEEP_MNGD_PERSIST=0 do_stop "${rpb_ids}" || return 1
+	[ -z "${rpb_kept}" ] || KEEP_BK=1 KEEP_MNGD_PERSIST=1 do_stop "${rpb_kept}" || return 1
+	:
+}
+
+# After a failed generation: a persistent file kept untouched on flash (KEPT_FLASH_IDS) is installed again as it is,
+# rather than copied back from its RAM backup over itself. Fails if there is no such file.
+# 1: blockset ID
+use_kept_flash_file()
+{
+	local install_path persist_dir bk_cnt flash_path \
+		set_id="${1:?}"
+	is_included "${set_id}" "${KEPT_FLASH_IDS}" || return 1
+	get_params "${set_id}" persist_dir bk_cnt
+	eval "flash_path=\"\${KEPT_FLASH_PATH_${set_id}}\""
+	[ -n "${flash_path}" ] && [ -f "${flash_path}" ] && [ -n "${bk_cnt}" ] || return 1
+	set_params "${set_id}" install_path="${flash_path}" install_in_cd=0 install_cnt="${bk_cnt}"
+	rm_bk "${set_id}"
+	# it is the file being installed now: if it fails, its boot-cs goes too
+	subtract_a_from_b "${set_id}" "${KEPT_FLASH_IDS}" KEPT_FLASH_IDS
+	:
+}
+
+# Puts a generated blockset file at its install path. On flash it is written next to the previous file and renamed
+# over it, so the previous file stays whole until the new one is complete. If the flash has no room for both, the new
+# file is used from RAM and the previous file stays on flash (still in KEPT_FLASH_IDS), with its conf-script for the
+# early boot script.
+# 1: generated file 2: blockset ID
+place_blockset_file()
+{
+	local install_path install_path_ram install_in_cd_fallback persist_dir new_kb free_kb \
+		src="${1:?}" set_id="${2:?}"
+	get_params "${set_id}" install_path install_path_ram install_in_cd_fallback persist_dir
+	is_persist "${install_path}" "${set_id}" || { try_mv "${src}" "${install_path}"; return; }
+
+	# leftovers of an interrupted update
+	set +f
+	rm -f "${install_path}.new" "${persist_dir}/.${META_BASE_FNAME_PERSIST:?}-${set_id}.new" \
+		"${persist_dir}/.${META_BASE_FNAME_PERSIST}-${set_id}.uci-"*
+	set -f
+	new_kb=$(( ($(wc -c < "${src}") + 1023) / 1024 ))
+	free_kb="$(df -Pk "${persist_dir}" 2>/dev/null | ${AWK_CMD:?} 'END { print $4 }')"
+	if is_uint "${free_kb}" && [ "${free_kb}" -ge $(( new_kb + new_kb / 10 + 64 )) ] &&
+		cp "${src}" "${install_path}.new" && sync && mv -f "${install_path}.new" "${install_path}"
+	then
+		rm -f "${src}"
+		subtract_a_from_b "${set_id}" "${KEPT_FLASH_IDS}" KEPT_FLASH_IDS
+		return 0
+	fi
+	rm -f "${install_path}.new"
+	log_msg -warn -fb "${set_id}" "No room on flash for the new blockset file{} (needs ${new_kb} KB, ${free_kb:-?} KB free)." \
+		"Using it from RAM; a previous file on flash stays and is loaded at the next boot."
+	set_params "${set_id}" install_path="${install_path_ram}" install_in_cd="${install_in_cd_fallback}"
+	try_mv "${src}" "${install_path_ram}"
+}
+
 gen_blocksets()
 {
 	local \
@@ -1113,51 +1258,10 @@ gen_blocksets()
 		[ "${force_unload_bl}" = 1 ] &&
 			add2list blocksets_to_stop "${set_id}"
 
-		bk_cnt=
-		bk_path=
-		file_to_bk=
-
-		if [ -n "${bk_path_prev}" ] && [ -n "${bk_cnt_prev}" ] && [ -f "${bk_path_prev}" ]
-		then
-			bk_path=${bk_path_prev}
-			bk_cnt=${bk_cnt_prev}
-		elif [ -n "${cur_path}" ] && [ -n "${cur_cnt}" ] && [ -f "${cur_path}" ]
-		then
-			file_to_bk=${cur_path}
-			bk_cnt=${cur_cnt}
-		elif [ -n "${cur_persist_path}" ] && [ -n "${cur_persist_cnt}" ] && [ -f "${cur_persist_path}" ]
-		then
-			file_to_bk=${cur_persist_path}
-			bk_cnt=${cur_persist_cnt}
-		fi
-
-		[ -n "${file_to_bk}" ] && [ -f "${file_to_bk}" ] || file_to_bk=
-
-		if [ -n "${file_to_bk}" ] &&
-			is_dir_writable "${set_id}" "${file_to_bk%/*}"
-		then
-			bk_path="${BK_SET_BASE_PATH:?}-${set_id}${bk_ext}"
-			reg_action -fb "${set_id}" "" "Creating backup of current blockset file{}."
-			mv_blockset "${file_to_bk}" "${bk_path}" "${INTERM_COMPR_TO_FILE}" "${set_id}" ||
-			{
-				reg_fail "Failed to create backup of current blockset file '${file_to_bk}'."
-				rm_if_writable "${set_id}" "${file_to_bk}"
-				bk_path=
-				bk_cnt=
-			}
-		elif [ -n "${file_to_bk}" ]
-		then
-			# for persistent blockset in 'manual' mode, the original file is used as a backup
-			bk_path="${file_to_bk}"
-		elif [ -z "${bk_path}" ]
-		then
-			reg_msg -2 -fb "${set_id}" "No existing blockset file found{}."
-		fi
-		set_params "${set_id}" bk_path bk_cnt
+		make_blockset_backup "${set_id}"
 	done
 
-	KEEP_BK=1 KEEP_MNGD_PERSIST=0 rm_blocksets "${PROC_SET_IDS}"
-	[ -z "${blocksets_to_stop}" ] || KEEP_BK=1 KEEP_MNGD_PERSIST=0 do_stop "${blocksets_to_stop}" || exit 1
+	rm_previous_blocksets "${PROC_SET_IDS}" "${blocksets_to_stop}" || exit 1
 
 	gen_set_parts "${set_ids}" ||
 	{
@@ -1174,7 +1278,7 @@ gen_blocksets()
 		processed_set_file="${ABL_TMP_DIR}/processed-${set_id}${final_compr_ext}"
 
 		if gen_blockset "${set_id}" "${processed_set_file}" "${set_indexes}" &&
-			try_mv "${processed_set_file}" "${install_path}"
+			place_blockset_file "${processed_set_file}" "${set_id}"
 		then
 			add2list "${blocksets_out_var}" "${set_id}"
 			debug_msg "install_path: ${install_path};"
@@ -1205,15 +1309,21 @@ gen_blockset()
 	# deduplication that also counts, for each block list, the entries no other list of the set has.
 	# input: '<domain> <part index>' lines (print_set_parts ... tag). Prints every domain once and writes
 	# '<part index> <count>' lines to ${proc_dir}/uniq_stats (no line for a list with none).
-	# C locale: ' ' must sort before every domain character, so all lines of a domain are adjacent.
-	# Domains are compared as strings ('$1 ""'): entries like '1.1' and '1.10' are equal as numbers
+	# All lines of a domain have the same key, and in the C locale ' ' sorts before every domain character, so they
+	# are adjacent.
+	# Domains are compared as strings ('$2 ""'): entries like '1.1' and '1.10' are equal as numbers.
+	# Output order: length ascending, then name descending. dnsmasq puts each domain at the head of its list and then
+	# sorts the list by length descending, then name; its qsort (musl) is fast on input already in that order, which
+	# shortens the DNS gap while dnsmasq loads a large blockset (on a GL-MT6000 with 1.66 M domains: ~2 s instead of
+	# ~9 s). The answers are the same in any order. Keyed by '<999 - length>', sorted in reverse.
 	dedup_count_uniq()
 	{
-		LC_ALL=C ${SORT_CMD:?} -u |
+		${AWK_CMD:?} '{ printf "%03d %s\n", 999 - length($1), $0 }' |
+		LC_ALL=C ${SORT_CMD:?} -r -u |
 		${AWK_CMD:?} -v F="${proc_dir:?}/uniq_stats" '
-			{ k = $1 "" }
+			{ k = $2 "" }
 			k != d { if (n == 1) u[i]++; if (NR > 1) print d; d = k; n = 0 }
-			{ n++; i = $2 }
+			{ n++; i = $3 }
 			END { if (NR) { if (n == 1) u[i]++; print d }; for (j in u) print j, u[j] > F }'
 	}
 
@@ -1502,6 +1612,17 @@ gen_blockset()
 	# Blockset generation pipeline
 	{
 		{
+			# print allowlist parts. Before the block entries: 'server=/x/#' lines go to the same dnsmasq list, and
+			# the block entries keep their order at its sorted end only if they come after them
+			if [ "${use_allowlist}" = 1 ]
+			then
+				# optional deduplication
+				${dedup_cmd_or_cat} < "${merged_allow_f}" |
+				tee >(wc -w > "${proc_dir}/allow_stats") |
+				# pack entries in 1024 characters long lines
+				${pack_cmd} allow || exit 1
+			fi
+
 			# print blockset parts
 			print_set_parts "${block_indexes}" ${block_parts_tag} |
 			# optional deduplication (with the count of entries only one list has)
@@ -1525,18 +1646,6 @@ gen_blockset()
 				tee >(wc -w > "${proc_dir}/ipv4_block_stats") |
 				# add prefix
 				${SED_CMD} 's/^/bogus-nxdomain=/' || exit 1
-			fi
-
-			# print allowlist parts
-			if [ "${use_allowlist}" = 1 ]
-			then
-				# optional deduplication
-				${dedup_cmd_or_cat} < "${merged_allow_f}" |
-				tee >(wc -w > "${proc_dir}/allow_stats") |
-				# pack entries in 1024 characters long lines
-				${pack_cmd} allow || exit 1
-
-				rm -f "${merged_allow_f}"
 			fi
 
 			# add the optional whitelist entry
@@ -1566,7 +1675,7 @@ gen_blockset()
 			return 1
 		}
 
-	rm -f "${ERR_F}"
+	rm -f "${ERR_F}" "${merged_allow_f}"
 
 	if [ -f "${proc_dir}/abl-too-big.tmp" ]
 	then

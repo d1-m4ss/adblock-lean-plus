@@ -2226,9 +2226,11 @@ set_params()
 inst_failed()
 {
 	local fail_report_ids fail_ids="${1}" fail_id
-	# a blockset that failed to install must not be restored by the early boot script
+	# a blockset that failed to install must not be restored by the early boot script, unless the boot-cs is about a
+	# previous file still untouched on flash (KEPT_FLASH_IDS) rather than the one which failed
 	for fail_id in ${fail_ids}
 	do
+		is_included "${fail_id}" "${KEPT_FLASH_IDS}" && continue
 		rm -f "${ABL_CFG_DIR:?}/boot-cs.${fail_id}"
 	done
 
@@ -2292,6 +2294,7 @@ try_install_blocksets()
 		dmsq_fail_ids \
 		active_ids checked_ok_ids extra_ids \
 		test_domains td_doms td_recs td_passed_ids \
+		boot_loaded_ids boot_skip inactive_ids \
 		\
 		dmsq_stop_ids \
 		\
@@ -2320,6 +2323,8 @@ try_install_blocksets()
 
 	for set_id in ${set_ids}
 	do
+			# loaded by dnsmasq at its start already (early boot script): dnsmasq is left running
+			is_boot_loaded "${set_id}" && { add2list boot_loaded_ids "${set_id}"; continue; }
 			get_params "${set_id}" run_state
 			case "${run_state}" in
 				3|4) ;;
@@ -2368,7 +2373,13 @@ try_install_blocksets()
 		add2list installed_ids "${set_id}"
 	done
 
-	[ -n "${installed_ids}" ] && restart_dnsmasq 2 dmsq_ok_ids "${installed_ids}"
+	if [ -n "${installed_ids}" ] && loaded_at_boot dmsq_ok_ids "${installed_ids}" "${boot_loaded_ids}"
+	then
+		boot_skip=1
+		log_msg -fb "${installed_ids}" "" "Blockset{} already loaded by dnsmasq at boot: checking it without restarting dnsmasq."
+	else
+		[ -n "${installed_ids}" ] && restart_dnsmasq 2 dmsq_ok_ids "${installed_ids}"
+	fi
 	subtract_a_from_b "${dmsq_ok_ids}" "${installed_ids}" dmsq_fail_ids
 	[ -n "${dmsq_fail_ids}" ] && inst_failed "${dmsq_fail_ids}"
 	[ -n "${dmsq_ok_ids}" ] || return 1
@@ -2376,6 +2387,17 @@ try_install_blocksets()
 	# Test all blocksets related to restarted dnsmasq instances
 	get_affected_set_ids extra_ids "${dmsq_ok_ids}"
 	check_active_blocksets active_ids "${dmsq_ok_ids} ${extra_ids}" 25 || return 1
+	# dnsmasq was left running, but something else restarted it meanwhile without the conf-scripts: restart it
+	inactive_ids=
+	[ -n "${boot_skip}" ] && { subtract_a_from_b "${active_ids}" "${installed_ids}" inactive_ids || :; }
+	[ -n "${inactive_ids}" ] &&
+	{
+		restart_dnsmasq 2 dmsq_ok_ids "${installed_ids}"
+		subtract_a_from_b "${dmsq_ok_ids}" "${installed_ids}" dmsq_fail_ids
+		[ -n "${dmsq_fail_ids}" ] && inst_failed "${dmsq_fail_ids}"
+		[ -n "${dmsq_ok_ids}" ] || return 1
+		check_active_blocksets active_ids "${dmsq_ok_ids} ${extra_ids}" 25 || return 1
+	}
 	subtract_a_from_b "${extra_ids}" "${active_ids}" active_ids
 
 	# Only worth testing DNS resolution where adblocking works, so passing this check implies both
@@ -2393,6 +2415,7 @@ try_install_blocksets()
 		reg_action -purple "Testing DNS resolution."
 		lookup_test_doms td_passed_ids 5 "${td_recs}" || return 1
 		add2list checked_ok_ids "${td_passed_ids}"
+		keep_if_upstream_down checked_ok_ids "${td_recs}"
 	}
 
 	for set_id in ${dmsq_ok_ids}
@@ -2577,6 +2600,111 @@ lookup_test_doms()
 	[ -n "${fail_report}" ] && [ -z "${LOOKUP_NOERR}" ] &&
 		reg_fail "No domain resolved:${_NL_}${fail_report}"
 
+	:
+}
+
+# True at boot for a persistent blockset which the early boot script gave to dnsmasq before it started (run state 0,
+# see the case 11010 in the state check) and which is to be loaded from the same, unchanged file.
+# 1: blockset ID
+is_boot_loaded()
+{
+	local run_state install_path cur_persist_path ibl_cs ibl_file ibl_md5 ibl_cur_md5 \
+		boot_cs="${ABL_CFG_DIR:?}/boot-cs.${1:?}"
+	[ "${ABL_INIT_ACT}" = boot ] && [ -f "${boot_cs}" ] || return 1
+	get_params "${1}" run_state install_path cur_persist_path
+	[ "${run_state}" = 0 ] && [ -n "${install_path}" ] && [ "${install_path}" = "${cur_persist_path}" ] || return 1
+	{ read -r ibl_cs; read -r ibl_file; read -r ibl_md5; } < "${boot_cs}"
+	[ "${ibl_file#"#file: "}" = "${install_path}" ] && [ -n "${ibl_md5#"#md5: "}" ] &&
+		get_md5 ibl_cur_md5 "${install_path}" && [ "${ibl_md5#"#md5: "}" = "${ibl_cur_md5}" ]
+}
+
+# Decides whether dnsmasq can be left running after the install: every installed blockset was loaded at boot by the
+# early boot script (2: is_boot_loaded) with the conf-script now written, and dnsmasq was not stopped or restarted
+# since do_start removed the conf-scripts (DMSQ_TOUCHED). Restarting it would only interrupt DNS again. If so, sets the
+# blocksets to run state 2 as restart_dnsmasq would, and writes them to the var named in 1.
+# 1: var name for output 2: installed blockset IDs 3: those of them loaded at boot (is_boot_loaded)
+loaded_at_boot()
+{
+	local lab_id lab_dirs lab_rest
+	clear_vars "${1:?}"
+	[ -n "${2}" ] && [ -z "${DMSQ_TOUCHED}" ] || return 1
+	subtract_a_from_b "${3}" "${2}" lab_rest
+	[ -z "${lab_rest}" ] || return 1
+	for lab_id in ${2}
+	do
+		get_params "${lab_id}" lab_dirs=conf_dirs
+		same_as_boot_cs "${lab_id}" "${lab_dirs}" || return 1
+	done
+	set_params "${2}" run_state=2
+	export -n "${1}=${2}"
+}
+
+# True when the conf-script of the blockset in every conf-dir is the one the early boot script gave to dnsmasq.
+# 1: blockset ID 2: conf-dirs
+same_as_boot_cs()
+{
+	local sab_dir sab_cs \
+		boot_cs="${ABL_CFG_DIR:?}/boot-cs.${1:?}"
+	sab_cs="$(${SED_CMD:?} 1,3d "${boot_cs}" 2>/dev/null)" && [ -n "${sab_cs}" ] && [ -n "${2}" ] || return 1
+	for sab_dir in ${2}
+	do
+		[ -f "${sab_dir}/${CS_BASE_FNAME:?}.${1}" ] && [ "$(cat "${sab_dir}/${CS_BASE_FNAME}.${1}")" = "${sab_cs}" ] || return 1
+	done
+}
+
+# Blocksets whose test domains did not resolve although they do not block them are kept rather than removed: the DNS
+# servers dnsmasq forwards to are down (it could not be downloaded again anyway), so they are added to the passed list.
+# 1: var name of the list of blocksets which passed (added to) 2: newline-separated records '<blockset ID>=<domains>'
+keep_if_upstream_down()
+{
+	local kud_rec kud_id kud_doms kud_passed IFS="${_NL_}"
+	eval "kud_passed=\"\${${1:?}}\""
+	for kud_rec in ${2}
+	do
+		IFS="${DEFAULT_IFS}"
+		kud_id="${kud_rec%%=*}" kud_doms="${kud_rec#*=}"
+		is_included "${kud_id}" "${kud_passed}" && continue
+		test_doms_unanswered "${kud_id}" "${kud_doms}" || continue
+		log_msg -warn -fb "${kud_id}" "Test domains got no answer, but not because of the blockset{}:" \
+			"the DNS servers dnsmasq forwards to do not answer. Keeping the blockset. Check the DNS servers of dnsmasq."
+		add2list "${1}" "${kud_id}"
+	done
+	:
+}
+
+# Tells a blockset which blocks its own test domains from upstream DNS servers which do not answer: dnsmasq answers a
+# blocked domain itself with NXDOMAIN, while a forwarded one gets no answer (or SERVFAIL/REFUSED) when the upstreams
+# are down, e.g. after a firmware upgrade dropped the DoH proxies. dnsmasq itself must answer: it resolves the test
+# domain embedded in the blockset without any upstream.
+# Succeeds when, on the first nameserver of every dnsmasq instance of the blockset, the embedded test domain resolved
+# and no test domain got NXDOMAIN.
+# 1: blockset ID 2: its test domains (vetted with validate_doms)
+test_doms_unanswered()
+{
+	local instance instances ns_ips ns port dom out
+	get_params "${1:?}" instances=dmsq_instances
+	[ -n "${instances}" ] || return 1
+	for instance in ${instances}
+	do
+		eval "ns_ips=\"\${NS__${instance}}\""
+		for ns in ${ns_ips:-127.0.0.1}
+		do
+			break
+		done
+		port=53
+		case "${ns}" in
+			*"#"*)
+				port="${ns##*"#"}"
+				ns="${ns%"#${port}"}"
+		esac
+		${NSLOOKUP_CMD:?} -port="${port}" -timeout=2 -retry=1 "${1}-${ABL_TEST_DOM_BASE:?}" "${ns}" 1>/dev/null 2>/dev/null ||
+			return 1
+		for dom in ${2}
+		do
+			out="$(${NSLOOKUP_CMD:?} -port="${port}" -timeout=2 -retry=1 "${dom}" "${ns}" 2>&1)"
+			case "${out}" in *NXDOMAIN*) return 1; esac
+		done
+	done
 	:
 }
 
@@ -2909,6 +3037,7 @@ try_commit_metadata()
 	is_included PERSIST "${meta_locations}" || return 0
 
 	# Persist metadata
+	local meta_target meta_tmp_dir meta_written
 	for set_id in ${SET_IDS}
 	do
 		get_params "${set_id}" persist_dir cur_path
@@ -2929,8 +3058,13 @@ try_commit_metadata()
 			continue
 		}
 
-		rm -f "${meta_file}"
+		# built in RAM, then renamed over the previous file: a reset can not leave a partial or empty one
+		meta_target="${meta_file}"
+		meta_tmp_dir="${ABL_TMP_DIR:?}/meta-${set_id}"
+		meta_file="${meta_tmp_dir}/${meta_fname}"
 
+		rm -rf "${meta_tmp_dir}"
+		try_mkdir -p "${meta_tmp_dir}" &&
 		touch "${meta_file}" &&
 		uci_tmp set "${meta_fname}.${set_id}=blockset_id" &&
 		for param in ${META_PARAMS}
@@ -2941,14 +3075,25 @@ try_commit_metadata()
 		done &&
 
 		[ -z "${uci_fail}" ] &&
-		uci_tmp commit "${meta_fname}" && [ -s "${meta_file}" ] ||
+		uci_tmp commit "${meta_fname}" && [ -s "${meta_file}" ] &&
+		{
+			cmp -s "${meta_file}" "${meta_target}" ||
+			{
+				meta_written=1
+				cp "${meta_file}" "${meta_target%/*}/.${meta_fname}.new" && sync &&
+				mv -f "${meta_target%/*}/.${meta_fname}.new" "${meta_target}"
+			}
+		} ||
 			{
 				reg_fail -fb "${set_id}" "Failed to create/update ${pmdf}."
 				uci_tmp revert "${meta_fname}"
-				rm -f "${meta_file}"
+				rm -f "${meta_target}" "${meta_target%/*}/.${meta_fname}.new"
 			}
+		rm -rf "${meta_tmp_dir}"
 	done
 
+	# the renames of the blockset, conf-script copies and metadata reach the flash now
+	[ -z "${meta_written}" ] || sync
 	:
 }
 
