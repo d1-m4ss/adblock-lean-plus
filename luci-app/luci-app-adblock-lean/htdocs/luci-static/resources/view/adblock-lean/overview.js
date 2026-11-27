@@ -360,7 +360,8 @@ return view.extend({
 		]));
 		return E([], [
 			E('table', { 'class': 'table' }, rows),
-			showUniq ? E('div', { 'class': 'cbi-value-description', 'style': 'margin:.5em 0' }, [
+			// no own margin: the theme indents descriptions to make room for their '?' sign
+			showUniq ? E('div', { 'class': 'cbi-value-description' }, [
 				_('Unique: domains that no other block list has (allowlisted ones included).'),
 				liststatus.badge('warn', _('under 1% of the list: it adds almost nothing, switching it off loses little.'))
 			]) : '',
