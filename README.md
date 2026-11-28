@@ -105,9 +105,10 @@ theme). The "Last update" column on the subscriptions page shows how each list's
   the DoH proxies there unless you ask for them (`--doh`; they take about 9 MB).
 - LuCI for the web pages (optional).
 
-> ⚠️ **Tested on one router only:** GL.iNet GL-MT6000 (Flint 2), OpenWrt 25.12.6 with `apk`. Older OpenWrt releases,
-> `opkg`, other hardware and a real firmware upgrade are **untested**: save a router backup first, and reports are
-> welcome.
+> ⚠️ **Tested on one router only:** GL.iNet GL-MT6000 (Flint 2), OpenWrt 25.12.6 with `apk`. Also run in x86-64
+> virtual machines with OpenWrt 25.12.6 (`apk`) and 24.10.8 (`opkg`): install, reboot, flash full and a hard reset
+> during an update, a sysupgrade to the stock image of the same release (added packages dropped), uninstall. OpenWrt 23.05, other hardware and a firmware
+> upgrade on a real router are **untested**: save a router backup first, and reports are welcome.
 
 ## 🚀 Install, update, uninstall
 
