@@ -16,7 +16,7 @@ Base: upstream `lynxthecat/adblock-lean`, branch `next-version`, commit `1c1346e
 | Local block/allow lists are processed once (as raw), not once per list format | — | `abl-process.sh` |
 | Early boot script `/etc/init.d/adblock-lean-early` (START=18, before dnsmasq): restores the conf-script of a persistent blockset whose md5 matches, so dnsmasq filters from its own start. `boot-cs.<id>` is saved only after the blockset passed the active checks, dropped on install failure, on `rm_blockset_config` and uninstall; blocksets without a config or with changed conf-dirs are not restored; the state check accepts the 'loaded by the early script, no RAM metadata yet' state (`11010`); the script is rewritten on start when its template changes | #226 | `adblock-lean`, `abl-manage.sh` |
 | `/lib/upgrade/keep.d/adblock-lean` while enabled: sysupgrade with kept settings preserves scripts, config, enabled state and the early boot script; also the LuCI pages, the list status, the `boot-cs.<id>` files and a persistent blockset dir that is on the root filesystem (one on another mount survives by itself), so the early boot script filters from the first boot | #124, #211 | `adblock-lean` |
-| Early boot script: if `https-dns-proxy`, added by the installer, is gone (a firmware upgrade without added packages), its servers (and `noresolv`) are removed from dnsmasq before it starts; it also empties the DoH watchdog's server list | — | `adblock-lean`, `tests/test-dns-fallback.sh` |
+| Early boot script: if `https-dns-proxy`, added by the installer, is gone (a firmware upgrade without added packages), its servers (and `noresolv`) are removed from dnsmasq before it starts | — | `adblock-lean`, `tests/test-dns-fallback.sh` |
 | A blockset whose test domains get no answer, while dnsmasq itself answers and none of them is blocked, is kept (the upstream DNS is down); before, it was removed together with the persistent file | — | `abl-manage.sh`, `tests/test-dns-fallback.sh` |
 | Managed persistent blockset: the previous file stays on flash during an update (its backup is a copy), the new one is written as `.new` and renamed over it; with no room for both it is used from RAM and the previous file stays for the next boot. The persistent metadata file and `boot-cs.<id>` are replaced by a rename too (a hard reset left an empty metadata file, and the persistent blockset was then removed) | — | `abl-process.sh`, `abl-manage.sh`, `adblock-lean`, `tests/test-persist-write.sh` |
 | At boot, a blockset which dnsmasq already loaded through the early boot script is checked without stopping and restarting dnsmasq (the DNS gap happened twice) | — | `abl-manage.sh`, `adblock-lean`, `tests/test-boot-load.sh` |
@@ -39,19 +39,16 @@ Also fixed (upstream bug): `process_set_part` kept `rogue_element` from an earli
 answer that was not a list (a web page) a good answer on the retry still counted as failed
 (`tests/test-list-retry.sh`).
 
+When newly generated lists got installed, the figures of the web interface's list table go to
+`/etc/adblock-lean/list-figures` (`at <time>`, then `<list>|<size>|<entries>|<entries no other list has>`), as the log
+the pages read them from is gone after a reboot (`note_list_figures`, `save_list_figures`; on the sysupgrade keep-file;
+`tests/test-list-figures.sh`).
+
 ## Installer commands in the sysupgrade keep-file
 
 `adblock-lean-plus-update`, `adblock-lean-plus-uninstall` and the installer's two notes (that it added the DoH
 proxies, and which time server exceptions it added) are listed in `/lib/upgrade/keep.d/adblock-lean`, so they survive
 a firmware upgrade.
-
-## DoH watchdog (installer option)
-
-`etc/adblock-lean/doh-watch.sh` with the init script `doh-watch.init` (installed as
-`/etc/init.d/adblock-lean-doh-watch`): while no https-dns-proxy proxy answers a real query (3 checks in a row, 30 s
-apart), the DNS servers of the internet connection are written to a dnsmasq servers-file and dnsmasq rereads it
-(SIGHUP, no restart); removed again after 3 good checks. Not part of adblock-lean itself
-(`tests/test-doh-watch.sh`).
 
 ## First start with a managed persistent blockset
 

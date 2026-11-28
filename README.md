@@ -136,7 +136,6 @@ done.
 | `--doh` / `--no-doh` | `apk update` (or `opkg update`), then https-dns-proxy with the three DoH upstreams (config written first, so the package leaves dnsmasq and the firewall alone). An existing config is kept; the installer stops if it lets the package rewrite dnsmasq or the firewall |
 | `--doh-gui` | also `luci-app-https-dns-proxy` to edit the DoH upstreams in LuCI |
 | `--use-doh` / `--keep-dns` | point dnsmasq at the DoH proxies (the default with `--doh`) / leave its upstreams alone |
-| `--doh-watch` / `--no-doh-watch` | while no DoH proxy answers, also use the internet connection's DNS, **not encrypted** (recommended with the proxies, also with `-y`; see [DoH upstreams](#doh-upstreams)) |
 | `--utils` / `--no-utils` | gawk, GNU sed, coreutils-sort: list processing is faster with them |
 | `--preset NAME` | mini, small, medium, large or huge (default: chosen from RAM) |
 | `--lists adguard` | add AdGuard DNS filter and AdGuard Popup Hosts to the preset's HaGeZi lists |
@@ -327,23 +326,13 @@ To change them: LuCI → Services → HTTPS DNS Proxy (`--doh-gui`), or edit `/e
 dnsmasq's cache still work, new ones time out after 5 s. Filtering keeps working, and DNS comes back by itself within
 seconds once the servers are reachable again (measured on a VM).
 
-The installer offers a **DoH fallback** for that case (`--doh-watch`, recommended with the proxies): every 30 s it looks
-a name up through each proxy; after three checks in a row with no answer dnsmasq also uses the internet connection's DNS
-servers, **not encrypted**, and after three good checks in a row it goes back to DoH only. dnsmasq rereads that one
-server list without restarting. If privacy matters more to you than DNS staying up, answer no (`--no-doh-watch`), or
-turn it off later:
-
-```sh
-/etc/init.d/adblock-lean-doh-watch off
-```
-
 To check whether the proxies answer (`Address:` lines mean yes):
 
 ```sh
 nslookup -port=5053 openwrt.org 127.0.0.1
 ```
 
-Without the fallback, to use the internet connection's DNS servers (not encrypted) until DoH works again:
+To use the internet connection's DNS servers (not encrypted) until DoH works again:
 
 ```sh
 for p in 5053 5054 5055; do uci -q del_list dhcp.@dnsmasq[0].server="127.0.0.1#$p"; done
@@ -382,6 +371,9 @@ at the old address shows up this way; an abandoned list that can still be downlo
 `/etc/adblock-lean/list-status` (two or three small writes per update), so they survive a reboot and, while "start at
 boot" is on, a firmware upgrade. They appear after the
 first update with this version.
+
+The figures of the list table on the **Overview** page (size, entries, unique entries) are kept the same way, in
+`/etc/adblock-lean/list-figures`, written when an update installs new lists for every blockset.
 
 ### Which lists add little
 

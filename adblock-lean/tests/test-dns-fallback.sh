@@ -119,11 +119,6 @@ early "${DHCP_DOH}
 check "a catch-all '/#/' server counts as plain: noresolv kept" "${got} ${logged}" \
 	"main server='/pool.ntp.org/1.1.1.1' '/#/9.9.9.9' main noresolv='1' 1"
 
-echo "server=192.0.2.53" > "${ABL_CFG_DIR}/doh-fallback-servers"
-early "${DHCP_DOH}" "${DOH_CFG}" 1
-check "a leftover DoH watchdog fallback is emptied before dnsmasq starts" \
-	"$([ -f "${ABL_CFG_DIR}/doh-fallback-servers" ] && echo file) $(wc -c < "${ABL_CFG_DIR}/doh-fallback-servers" | tr -d ' ')" "file 0"
-
 ### test_doms_unanswered: nslookup answers as seen from dnsmasq 2.93 with BusyBox nslookup
 
 # answers ${ANSWER_<domain with _ for .>}: nx (blocked), to (no upstream answer), ok (resolved);

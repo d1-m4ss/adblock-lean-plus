@@ -35,33 +35,54 @@ DOH=
 check "the installer asks it before the DoH question" \
 	"$(grep -B1 'ask DOH "$rec" 0 "Install DoH proxies' "${R}" | grep -c 'doh_default "$others" "$mem_kb"')" "1"
 
-### an installed DoH fallback keeps its state on an upgrade without the option
-awk '/^watch_default\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "${R}" > "${T}/w.sh"
-[ -s "${T}/w.sh" ] || { echo "can not extract watch_default from ${R}"; exit 1; }
-. "${T}/w.sh"
-printf '#!/bin/sh\n[ -f "%s/on" ]\n' "${T}" > "${T}/watch"; chmod +x "${T}/watch"
-WATCH="${T}/watch"
-wd() { DOH_WATCH="${1}"; watch_default; echo "${DOH_WATCH}"; }
-: > "${T}/on"
-check "enabled fallback, no option: stays on" "$(wd "")" "1"
-check "--no-doh-watch wins" "$(wd 0)" "0"
-rm -f "${T}/on"
-check "turned off by the user, no option: stays off" "$(wd "")" "keep"
-check "--doh-watch turns it on again" "$(wd 1)" "1"
+### the DoH fallback service of an earlier build (never released) is removed by an upgrade
+awk '/^remove_old_watch\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "${R}" > "${T}/rw.sh"
+[ -s "${T}/rw.sh" ] || { echo "FAIL can not extract remove_old_watch from ${R}"; exit 1; }
+. "${T}/rw.sh"
+step() { :; }
+mkdir -p "${T}/cfg"
+WATCH="${T}/old-init" CFG="${T}/cfg"
+old() {
+	printf '#!/bin/sh\necho "$1" >> "%s/calls"\nexit %s\n' "${T}" "${1}" > "${WATCH}"; chmod 755 "${WATCH}"
+	: > "${CFG}/doh-watch.sh"; : > "${CFG}/doh-fallback-servers"; : > "${CFG}/global.conf"; : > "${T}/calls"; failed=''
+}
+left() { (cd "${CFG}" && ls | tr '\n' ' '); [ -e "${WATCH}" ] && echo init; }
+old 0; remove_old_watch
+check "turned off (it removes its dnsmasq setting itself), then deleted" "$(cat "${T}/calls") $(left) ${failed}" "off global.conf  "
+old 1; remove_old_watch
+check "'off' failed: files kept, reported" "$(left | tr '\n' ' ')${failed}" "doh-fallback-servers doh-watch.sh global.conf init  doh-fallback"
+rm -f "${WATCH:?}"; : > "${T}/calls"; failed=''; remove_old_watch
+check "not there: nothing" "$(cat "${T}/calls")${failed}" ""
+check "the installer calls it before the lists are started" \
+	"$(awk '/^remove_old_watch$/ { a = NR } /^	if start_blocking; then/ { b = NR } END { print (a && b && a < b) }' "${R}")" "1"
+check "no DoH fallback option left" "$(grep -c -i 'doh_watch\|doh-watch --\|--doh-watch' "${R}" "${D}/../../install.sh" | tr '\n' ' ' | sed 's/[^ ]*://g')" "0 0 "
 
-### an update copies the fallback's files and leaves its init script executable
-awk '/^watch_files\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "${R}" > "${T}/wf.sh"
-[ -s "${T}/wf.sh" ] || { echo "can not extract watch_files from ${R}"; exit 1; }
-. "${T}/wf.sh"
-mkdir -p "${T}/stage/adblock-lean/etc/adblock-lean" "${T}/cfg"
-echo script > "${T}/stage/adblock-lean/etc/adblock-lean/doh-watch.sh"
-echo init > "${T}/stage/adblock-lean/etc/adblock-lean/doh-watch.init"
-chmod 644 "${T}/stage/adblock-lean/etc/adblock-lean/doh-watch.init"
-STAGE="${T}/stage" CFG="${T}/cfg" WATCH="${T}/installed-init"
-echo old > "${WATCH}"; chmod 755 "${WATCH}"
-watch_files
-check "files updated, init script executable" "$(cat "${WATCH}" "${CFG}/doh-watch.sh" | tr '\n' ' ')$([ -x "${WATCH}" ] && echo exec)" "init script exec"
-check "both install branches use it" "$(grep -c -e '^	if watch_files; then' -e '^	watch_files && "$WATCH" enable' "${R}")" "2"
+### lists are downloaded only once dnsmasq answers (an earlier step may have restarted it)
+awk '/^start_blocking\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "${R}" > "${T}/sb.sh"
+[ -s "${T}/sb.sh" ] || { echo "FAIL can not extract start_blocking from ${R}"; exit 1; }
+. "${T}/sb.sh"
+dns_replies() { echo "wait $*" >> "${T}/order"; return "${WAIT_RV}"; }
+printf '#!/bin/sh\necho "svc $1 dialogs=$DO_DIALOGS" >> "%s/order"\nexit "${SVC_RV:-0}"\n' "${T}" > "${T}/svc"; chmod +x "${T}/svc"
+SVC="${T}/svc" port=5353
+sb() { : > "${T}/order"; : > "${T}/out"; start_blocking; echo "${?} $(tr '\n' ';' < "${T}/order")$(grep -c WARNING "${T}/out")"; }
+WAIT_RV=0
+check "waits for dnsmasq on its port, then starts" "$(sb)" "0 wait 5353 30;svc start dialogs=0;0"
+WAIT_RV=1
+check "dnsmasq silent: warns and still starts" "$(sb)" "0 wait 5353 30;svc start dialogs=0;1"
+WAIT_RV=0; export SVC_RV=1
+check "a failed start is reported" "$(sb)" "1 wait 5353 30;svc start dialogs=0;0"
+port=0
+check "an instance without DNS is not waited for" "$(sb)" "1 svc start dialogs=0;0"
+awk '/^dns_replies\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "${R}" > "${T}/dr.sh"
+[ -s "${T}/dr.sh" ] || { echo "FAIL can not extract dns_replies from ${R}"; exit 1; }
+. "${T}/dr.sh"
+sleep() { :; }
+nslookup() { echo q >> "${T}/q"; case "${NS}" in ok) return 0 ;; refused) echo "** server can't find localhost: REFUSED"; return 1 ;; *) echo ';; connection timed out; no servers could be reached'; return 1 ;; esac; }
+dr() { : > "${T}/q"; NS="${1}"; dns_replies 53 3; echo "$? $(wc -l < "${T}/q" | tr -d ' ')"; }
+check "a reply counts" "$(dr ok)" "0 1"
+check "a refusal is a reply too (no hosts file)" "$(dr refused)" "0 1"
+check "silence: tried that many times, then fails" "$(dr silent)" "1 3"
+check "the installer starts the lists through it" "$(grep -c '^	if start_blocking; then' "${R}")" "1"
 
 if [ "${fails}" = 0 ]
 then echo "PASS ${n}/${n}"

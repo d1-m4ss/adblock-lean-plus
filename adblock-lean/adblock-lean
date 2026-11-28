@@ -951,11 +951,6 @@ mk_upgrade_keep_file()
 			"${ABL_CFG_DIR:?}/99-abl-hotplug.sh" \
 			"${ABL_CFG_DIR:?}/luci-subscriptions" \
 			"${ABL_CFG_DIR:?}/doh-added-by-installer" \
-			"${ABL_CFG_DIR:?}/doh-watch.sh" \
-			"${ABL_CFG_DIR:?}/doh-fallback-servers" \
-			"/etc/init.d/adblock-lean-doh-watch" \
-			"/etc/rc.d/S18adblock-lean-doh-watch" \
-			"/etc/rc.d/K05adblock-lean-doh-watch" \
 			"${ABL_CFG_DIR:?}/ntp-exceptions-added-by-installer" \
 			"/usr/sbin/adblock-lean-plus-update" \
 			"/usr/sbin/adblock-lean-plus-uninstall" \
@@ -966,6 +961,7 @@ mk_upgrade_keep_file()
 			"${ABL_EARLY_SERVICE_PATH:?}" \
 			"/etc/rc.d/S18${ABL_EARLY_SERVICE_PATH##*/}" \
 			"${ABL_CFG_DIR:?}/list-status" \
+			"${ABL_CFG_DIR:?}/list-figures" \
 			"${ABL_CFG_DIR:?}/boot-cs.*" \
 			"/usr/libexec/rpcd/luci.adblock-lean" \
 			"/usr/share/rpcd/acl.d/luci-app-adblock-lean.json" \
@@ -1031,9 +1027,6 @@ mk_early_boot_script()
 	{
 		local f conf_dirs file md5 set_id conf_dir cfg cfg_dirs
 		doh_fallback
-		# DNS servers the DoH watchdog added before a power cut or an upgrade: dnsmasq starts with DoH only
-		# (emptied in place, as dnsmasq's jail mounts that very file)
-		[ -s @CFG_DIR@/doh-fallback-servers ] && : > @CFG_DIR@/doh-fallback-servers
 		for f in @CFG_DIR@/boot-cs.*
 		do
 			[ -f "${f}" ] || continue
@@ -2910,7 +2903,7 @@ do_start()
 	[ -n "${generated}" ] &&
 	{
 		if [ -z "${fail_ids}${restored_ids}" ]
-		then save_run_status 1
+		then save_run_status 1; save_list_figures
 		else save_run_status 0
 		fi
 	}

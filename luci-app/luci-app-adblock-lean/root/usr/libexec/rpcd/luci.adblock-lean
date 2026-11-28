@@ -27,6 +27,7 @@ ABL_PID_DIR=/tmp/abl-pid
 ABL_SESSION_LOG=/var/log/abl_session.log
 SUBS_FILE="$ABL_CFG_DIR/luci-subscriptions"
 LIST_STATUS="$ABL_CFG_DIR/list-status"
+LIST_FIGURES="$ABL_CFG_DIR/list-figures"
 CACHE_DIR=/var/run/luci-adblock-lean
 ESC=$(printf '\033')
 ALL_FORMATS="adguard raw hosts raw_allow"
@@ -171,10 +172,16 @@ allow_count() {
 # failed update would not belong to the blockset in use), kept in the cache
 #   Successfully processed part:    <id>   [ 4.73 MiB  -   251,436 entries ]
 #   Entries no other list has:    <id>   [ 102,537 ]       (block lists, with deduplication on)
-# as '<id>|<size>|<entries>|<entries no other list has, or empty>' lines
+# as '<id>|<size>|<entries>|<entries no other list has, or empty>' lines. After a reboot there is no such log:
+# then the figures adblock-lean saved in $LIST_FIGURES ('at <epoch>', then the same lines) are used.
 refresh_list_stats() {
-	local log stamp
+	local log stamp tag='' at=''
 	mkdir -p "$CACHE_DIR"
+	[ -s "$LIST_FIGURES" ] && read -r tag at < "$LIST_FIGURES"
+	if [ "$tag" = at ] && [ "$at" -gt "$(cat "$CACHE_DIR/lists.stamp" 2>/dev/null || echo 0)" ] 2>/dev/null; then
+		sed 1d "$LIST_FIGURES" > "$CACHE_DIR/lists.tmp" && mv "$CACHE_DIR/lists.tmp" "$CACHE_DIR/lists" &&
+			echo "$at" > "$CACHE_DIR/lists.stamp"
+	fi
 	for log in "$ABL_SESSION_LOG" "$ABL_SESSION_LOG.0"; do
 		[ -s "$log" ] || continue
 		grep -q 'Successfully processed part:' "$log" || continue

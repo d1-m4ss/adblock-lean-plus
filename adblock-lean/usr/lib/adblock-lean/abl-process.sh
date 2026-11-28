@@ -13,6 +13,8 @@ ERR_F="${ABL_TMP_DIR}/process-errors"
 
 # result of the last download of every list, read by the web interface; on flash because the logs are in RAM
 LIST_STATUS_F="${ABL_CFG_DIR}/list-status"
+# per-list figures of the last update which got installed, for the web interface after a reboot
+LIST_FIGURES_F="${ABL_CFG_DIR}/list-figures"
 
 ABL_TEST_DOM_BASE="adblocklean-test.totallybogus"
 
@@ -703,6 +705,45 @@ save_list_status()
 		}' "${old}" "${new}" > "${LIST_STATUS_F}.tmp" &&
 		mv -f "${LIST_STATUS_F}.tmp" "${LIST_STATUS_F}" ||
 		rm -f "${LIST_STATUS_F}.tmp"
+	rm -f "${new}"
+	:
+}
+
+# Appends '<list id>|<size>|<entries>|<entries no other list has, or empty>' lines of a generated blockset to
+# ${ABL_TMP_DIR}/list-figures, for save_list_figures()
+# 1: part indexes, 2: uniq_stats file of the set ('': deduplication off), 3: the indexes counted in it (block lists)
+note_list_figures()
+{
+	local index print_id cnt size size_human uniq
+	for index in ${1}
+	do
+		print_id='' cnt='' size=''
+		job_get_params "${index}" print_id && [ -n "${print_id}" ] || continue
+		[ -f "${PROCESSED_PARTS_DIR}/${index}_stats" ] && read -r cnt size _ < "${PROCESSED_PARTS_DIR}/${index}_stats"
+		is_uint "${cnt}" "${size}" && bytes2human size_human "${size}" -p || continue
+		uniq=
+		[ -n "${2}" ] && is_included "${index}" "${3}" &&
+		{
+			uniq="$(${AWK_CMD:?} -v i="${index}" '$1 == i { print $2 }' "${2}" 2>/dev/null)"
+			is_uint "${uniq}" || uniq=0
+		}
+		size_human="$(printf %s "${size_human}" | ${SED_CMD:?} 's/  */ /g;s/^ //')"
+		printf '%s|%s|%s|%s\n' "${print_id}" "${size_human}" "${cnt}" "${uniq}"
+	done >> "${ABL_TMP_DIR:?}/list-figures"
+}
+
+# Writes ${LIST_FIGURES_F}: 'at <epoch>' and the lines of note_list_figures(), the newest one per list.
+# Replaced in one move, never fails the update.
+save_list_figures()
+{
+	local new="${ABL_TMP_DIR:?}/list-figures"
+	[ -s "${new}" ] || return 0
+	{
+		printf 'at %s\n' "$(date +%s)" &&
+		${AWK_CMD:?} -F'|' '!($1 in line) { id[++n] = $1 } { line[$1] = $0 } END { for (i = 1; i <= n; i++) print line[id[i]] }' "${new}"
+	} > "${LIST_FIGURES_F:?}.tmp" &&
+		mv -f "${LIST_FIGURES_F}.tmp" "${LIST_FIGURES_F}" ||
+		rm -f "${LIST_FIGURES_F}.tmp"
 	rm -f "${new}"
 	:
 }
@@ -1684,6 +1725,10 @@ gen_blockset()
 		log_msg "Consider either increasing this value in the config or changing the blockset URLs."
 		return 1
 	fi
+
+	# for the web interface after a reboot, when the log of this update is gone
+	note_list_figures "${block_indexes} ${ipv4_block_indexes} ${allow_indexes}" \
+		"${block_parts_tag:+"${proc_dir}/uniq_stats"}" "${block_indexes}"
 
 	# for the web interface: how many entries of each block list no other list of the set has
 	if [ -n "${block_parts_tag}" ]

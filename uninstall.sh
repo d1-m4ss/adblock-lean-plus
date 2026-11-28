@@ -27,7 +27,6 @@ RPCD=/usr/libexec/rpcd/luci.adblock-lean
 NTP_DNS='1.1.1.1 1.0.0.1'
 NTP_MARK=$CFG/ntp-exceptions-added-by-installer
 FALLBACK_DNS=1.1.1.1
-WATCH=/etc/init.d/adblock-lean-doh-watch
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
@@ -181,7 +180,7 @@ doh_ours=0
 if [ "$doh" = 1 ] && { [ -f "$DOH_MARK" ] || grep -q '^# https-dns-proxy for adblock-lean-plus' "$DOH_CFG" 2>/dev/null; }; then
 	doh_ours=1
 fi
-if [ "$blocker$pages$settings$doh_ours" = 0000 ] && [ "$REMOVE_DOH" != 1 ] && [ ! -e "$WATCH" ]; then
+if [ "$blocker$pages$settings$doh_ours" = 0000 ] && [ "$REMOVE_DOH" != 1 ]; then
 	say "adblock-lean-plus is not installed: nothing to do."
 	[ "$DRY" = 1 ] || rm -f "$UPDATE_CMD" "$SELF"
 	exit 0
@@ -221,7 +220,6 @@ if [ "$settings" = 1 ]; then row "lists and settings" "$([ "$KEEP_SETTINGS" = 1 
 if [ "$REMOVE_DOH" = 1 ]; then row "DoH proxies" remove
 elif [ "$doh" = 1 ]; then row "DoH proxies" keep
 fi
-[ ! -e "$WATCH" ] || row "DoH fallback" remove
 if [ -n "$PROXY_USERS" ]; then row "DNS" "dnsmasq goes back to the DNS servers of the internet connection"
 else row "DNS" unchanged; fi
 
@@ -236,16 +234,6 @@ failed=''
 # from here on a lost SSH session must not leave the removal half done
 trap '' HUP PIPE
 
-if [ -e "$WATCH" ]; then
-	step "DoH fallback"
-	# removes its dnsmasq setting as well
-	if "$WATCH" off >/dev/null 2>&1; then
-		rm -f "$WATCH" "$CFG/doh-watch.sh" "$CFG/doh-fallback-servers"
-		say "  removed"
-	else
-		say "  WARNING: '$WATCH off' failed"; failed="$failed doh-fallback"
-	fi
-fi
 if [ -n "$PROXY_USERS" ]; then
 	step "DNS settings"
 	give_back_dns

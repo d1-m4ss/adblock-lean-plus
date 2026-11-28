@@ -103,6 +103,27 @@ check "backend: a log without unique counts (deduplication off, older engine)" "
 https://example.com/list.txt|12 KiB|1042|
 /etc/adblock-lean/local-allowlist-01|0 B|0|"
 
+# --- after a reboot there is no log of an update: the figures saved on flash are used
+rm -rf "${CACHE_DIR:?}"; : > "${ABL_SESSION_LOG}"
+LIST_FIGURES="${T}/list-figures"
+printf 'at 1000\nhagezi:tif|19.10 MiB|1116351|969185\n/etc/adblock-lean/local-allowlist-01|0.00 B|0|\n' > "${LIST_FIGURES}"
+refresh_list_stats
+check "backend: saved figures without a log" "$(cat "${CACHE_DIR}/lists") $(cat "${CACHE_DIR}/lists.stamp")" \
+"hagezi:tif|19.10 MiB|1116351|969185
+/etc/adblock-lean/local-allowlist-01|0.00 B|0| 1000"
+{
+	printf 'Successfully processed part:    hagezi:new   [ 1 KiB  -   7 entries ]\n'
+	printf 'Successfully installed blockset files\n'
+} > "${ABL_SESSION_LOG}"
+refresh_list_stats
+check "backend: a newer log wins over the saved figures" "$(cat "${CACHE_DIR}/lists")" "hagezi:new|1 KiB|7|"
+refresh_list_stats
+check "backend: and stays" "$(cat "${CACHE_DIR}/lists")" "hagezi:new|1 KiB|7|"
+printf 'at %s\nhagezi:newer|2 KiB|8|1\n' "$(( $(date +%s) + 100 ))" > "${LIST_FIGURES}"
+: > "${ABL_SESSION_LOG}"
+refresh_list_stats
+check "backend: figures saved later than the cache replace it" "$(cat "${CACHE_DIR}/lists")" "hagezi:newer|2 KiB|8|1"
+
 check "allowlist lines are written before the block entries (they would otherwise break dnsmasq's order)" \
 	"$(${AWK_CMD} '/Blockset generation pipeline/ { on = 1 } on && /\$\{pack_cmd\} allow/ { a = NR }
 		on && /print_set_parts "\$\{block_indexes\}"/ { b = NR } END { print (a && b && a < b) }' "${PROC}")" "1"
