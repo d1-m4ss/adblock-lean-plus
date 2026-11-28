@@ -67,7 +67,7 @@ The same router on 28 November 2026, with 1,224,858 domains (HaGeZi Pro++ and TI
 | 🟢 memory still available | 715 MB of 986 MB |
 | 💾 saved blocklist on flash | 8.9 MB, compressed |
 | 🔄 full list update | 49 s |
-| ♻️ reboot | DNS back after about 60 s, filtered from the first answer; while the router shut down, 2 DNS samples in a row (1–4 s) got an unfiltered answer |
+| ♻️ reboot | DNS back after about 60 s, filtered from the first answer, and no unfiltered answer while it shuts down |
 
 ### Other engines we tried
 
