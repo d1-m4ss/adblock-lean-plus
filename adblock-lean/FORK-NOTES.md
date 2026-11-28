@@ -44,6 +44,12 @@ When newly generated lists got installed, the figures of the web interface's lis
 the pages read them from is gone after a reboot (`note_list_figures`, `save_list_figures`; on the sysupgrade keep-file;
 `tests/test-list-figures.sh`).
 
+## No stop at shutdown
+
+`shutdown()` in `adblock-lean` does nothing. rc.common's default calls `stop` when the router shuts down or reboots,
+which removed the blocklist and restarted dnsmasq without it: on the test router two DNS probes in a row got an
+unfiltered answer while it shut down (`tests/test-boot-load.sh`).
+
 ## Installer commands in the sysupgrade keep-file
 
 `adblock-lean-plus-update`, `adblock-lean-plus-uninstall` and the installer's two notes (that it added the DoH

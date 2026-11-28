@@ -2746,6 +2746,14 @@ gen_stats()
 	:
 }
 
+# Called instead of stop when the router shuts down or reboots (rc.common's default is 'stop'). dnsmasq goes down
+# with the system: stopping first would only take the blocklist away and restart dnsmasq without it, which then
+# answers unfiltered for a few seconds. A persistent blockset is loaded again at boot either way.
+shutdown()
+{
+	:
+}
+
 boot()
 {
 	local CUR_ACT=boot

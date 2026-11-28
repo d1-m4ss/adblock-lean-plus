@@ -11,6 +11,7 @@ trap 'rm -rf "${T}"' EXIT
 
 luci_skip_dialogs=1 MSGS_DEST=/dev/null
 export luci_skip_dialogs MSGS_DEST
+shutdown() { stop; } # as in /etc/rc.common, which the init script may override
 . "${B}/adblock-lean" || exit 1
 ABL_CFG_DIR="${T}/cfg" ABL_RUN_DIR="${T}/run" ABL_TMP_DIR="${T}/tmp" ABL_CURR_LOG_FILE="${T}/log"
 AWK_CMD=awk SED_CMD=sed MD5_CMD=md5sum
@@ -109,6 +110,13 @@ check "try_install_blocksets: a blockset inactive after the skip gets one restar
 	"$(printf '%s\n' "${body}" | grep -A8 '\[ -n "${inactive_ids}" \] &&' | grep -c -e 'restart_dnsmasq 2 dmsq_ok_ids' -e 'check_active_blocksets active_ids')" 2
 check "do_start clears DMSQ_TOUCHED right after removing the conf-scripts" \
 	"$(grep -A3 '^	rm_conf_scripts "${set_ids}"$' "${B}/adblock-lean" | grep -c '^	DMSQ_TOUCHED=$')" 1
+
+# at shutdown dnsmasq is about to go too: a stop would only take the blocklist away and restart dnsmasq without it,
+# so it answers unfiltered until the system kills it
+stop() { echo stopped; }
+do_stop() { echo stopped; }
+restart_dnsmasq() { echo restarted; }
+check "shutdown leaves filtering and dnsmasq alone" "$(shutdown 2>&1)" ""
 
 if [ "${fails}" = 0 ]
 then echo "PASS ${n}/${n}"
