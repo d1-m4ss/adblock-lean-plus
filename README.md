@@ -58,16 +58,16 @@ was added to the status page.
 
 ### In daily use
 
-The same router after switching, with 1,396,525 domains (HaGeZi Pro++ and TIF full, AdGuard lists):
+The same router on 28 November 2026, with 1,224,858 domains (HaGeZi Pro++ and TIF full, OISD big, AdGuard lists):
 
 | | |
 |---|---|
-| 🧠 dnsmasq, blocklist included | 104 MB |
+| 🧠 dnsmasq, blocklist included | 91 MB |
 | 🔐 three DoH proxies | 9 MB |
-| 🟢 memory still available | 686 MB of 986 MB |
-| 💾 saved blocklist on flash | 9.3 MB, compressed |
-| 🔄 full list update | 1 min 39 s |
-| ♻️ reboot | no unfiltered answer in 200 DNS samples; DNS back after about 80 s |
+| 🟢 memory still available | 715 MB of 986 MB |
+| 💾 saved blocklist on flash | 8.9 MB, compressed |
+| 🔄 full list update | 49 s |
+| ♻️ reboot | DNS back after about 60 s, filtered from the first answer; while the router shut down, 2 DNS samples in a row (1–4 s) got an unfiltered answer |
 
 ### Other engines we tried
 
@@ -213,8 +213,8 @@ The web pages and the blocklist are kept only by versions from 2026-11-27 on, on
 older version, run `adblock-lean-plus-update` after the upgrade to get the pages back.
 
 **Router backups get bigger with the blocklist on flash.** The files a firmware upgrade keeps are also what a router
-backup (System → Backup, `sysupgrade -b`) contains, so every such backup includes the saved blocklist: about +10 MB
-for 1.6 million domains. Without it backups stay small, and the lists are downloaded again after an upgrade.
+backup (System → Backup, `sysupgrade -b`) contains, so every such backup includes the saved blocklist: about +9 MB
+for 1.2 million domains. Without it backups stay small, and the lists are downloaded again after an upgrade.
 
 A plain `sysupgrade` that keeps the settings drops added packages such as `https-dns-proxy` while dnsmasq still
 forwards to it. While "start at boot" is on and the installer added the proxies, the next boot takes their addresses
@@ -381,7 +381,7 @@ The list table on the **Overview** page has a column **Unique**: how many of a b
 of your other lists has. A list where that is under 1% gets an orange sign: almost all of it is already blocked by
 the others, so switching it off loses little and saves its download and processing time on every update (the router's
 memory stays about the same, as dnsmasq holds each domain once anyway). Example from the test router: HaGeZi Pop-up ads had
-71,191 domains, 70 of them in no other list. Counted during the update's
+71,315 domains, 72 of them in no other list. Counted during the update's
 deduplication (that step took about 8 s longer for 2 million entries on a GL-MT6000, where the old lists keep
 filtering meanwhile), so the figures change only after the next update and are not shown when `deduplication` is off.
 Domains of your allowlist are counted too, as they are removed only after this step.
