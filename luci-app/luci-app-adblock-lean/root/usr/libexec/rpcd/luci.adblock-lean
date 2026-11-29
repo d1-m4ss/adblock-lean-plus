@@ -29,6 +29,10 @@ SUBS_FILE="$ABL_CFG_DIR/luci-subscriptions"
 LIST_STATUS="$ABL_CFG_DIR/list-status"
 LIST_FIGURES="$ABL_CFG_DIR/list-figures"
 CACHE_DIR=/var/run/luci-adblock-lean
+# the switch "block encrypted DNS bypass"; its lock holds the pid of a running switch
+DOH_SCRIPT=/usr/lib/adblock-lean/abl-doh-block.sh
+DOH_LOG=/tmp/abl-doh-block.log
+DOH_LOCK=/tmp/abl-pid-doh.lock
 ESC=$(printf '\033')
 ALL_FORMATS="adguard raw hosts raw_allow"
 LIST_KEYS="adguard_block_lists raw_block_lists hosts_block_lists raw_allow_lists"
@@ -338,6 +342,48 @@ json_run_status() {
 	[ "$tag" = run ] || return 0
 	json_add_int run_at "$at"
 	json_add_boolean run_ok "$good"
+}
+
+doh_running() {
+	local pid
+	pid=$(cat "$DOH_LOCK/pid" 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+m_get_doh_block() {
+	local out
+	json_init
+	if [ -f "$DOH_SCRIPT" ] && out=$(sh "$DOH_SCRIPT" status 2>/dev/null); then
+		json_add_boolean available 1
+		json_add_string state "$(printf '%s\n' "$out" | sed -n 's/^state=//p')"
+		json_add_string list "$(printf '%s\n' "$out" | sed -n 's/^list=//p')"
+		json_add_string rule "$(printf '%s\n' "$out" | sed -n 's/^rule=//p')"
+	else
+		json_add_boolean available 0
+	fi
+	json_add_boolean running "$(doh_running && echo 1 || echo 0)"
+	json_add_string log "$(tail -n 8 "$DOH_LOG" 2>/dev/null)"
+	json_dump
+}
+
+m_set_doh_block() {
+	local enable action
+	read -r input
+	json_load "$input"
+	json_get_var enable enable
+	case "$enable" in
+		1) action=on ;;
+		0) action=off ;;
+		*) reply_fail "enable must be 0 or 1"; return ;;
+	esac
+	[ -f "$DOH_SCRIPT" ] || { reply_fail "the switch is not installed"; return; }
+	! doh_running || { reply_fail "the switch is already running"; return; }
+	! is_busy || { reply_fail "adblock-lean is busy, try again when it has finished"; return; }
+	# it updates the lists: detach and let the page poll
+	( setsid sh "$DOH_SCRIPT" "$action" </dev/null >"$DOH_LOG" 2>&1 & )
+	json_init
+	json_add_boolean ok 1
+	json_dump
 }
 
 m_status() {
@@ -739,6 +785,8 @@ case "$1" in
 		json_add_object set_schedule; json_add_string schedule str; json_close_object
 		json_add_object detect_format; json_add_string url str; json_close_object
 		json_add_object get_catalog; json_close_object
+		json_add_object get_doh_block; json_close_object
+		json_add_object set_doh_block; json_add_int enable 0; json_close_object
 		json_add_object log; json_close_object
 		json_dump
 		;;
@@ -754,6 +802,8 @@ case "$1" in
 			set_schedule) m_set_schedule ;;
 			detect_format) m_detect_format ;;
 			get_catalog) m_get_catalog ;;
+			get_doh_block) m_get_doh_block ;;
+			set_doh_block) m_set_doh_block ;;
 			log) m_log ;;
 		esac
 		;;

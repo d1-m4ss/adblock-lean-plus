@@ -407,6 +407,19 @@ spaces and `. , : ' ( ) / + & _ -` (any alphabet). The local allowlist and block
 (letters, digits, `. _ -`, optionally `*.`) and `#` comments with the same characters as names plus `#` and `*`; the
 domain check takes a plain domain name.
 
+### Blocking encrypted DNS bypass (switch)
+
+*Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on the router
+`sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`. Off by default.
+
+- **On** adds the list `hagezi:doh` and the firewall rule `firewall.abl_doh_block` (reject tcp/udp 853 forwarded from
+  `lan`), then updates the lists. A list or an equivalent rule that you already have is noted as yours.
+- **Off** removes exactly what *On* added; yours stay, and so does the rule if you edited it.
+- Before changing anything it refuses if the firewall config has unapplied changes or adblock-lean is busy; after the
+  change it checks that nothing else changed and that the router resolves names, otherwise it puts everything back.
+- Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server.
+- Not covered: DoH to a server reached by IP address; zones other than `lan`.
+
 ### Firewall (optional)
 
 adblock-lean-plus needs no firewall changes: clients use the router as DNS (DHCP option 6) and dnsmasq filters.

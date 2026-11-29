@@ -1,0 +1,182 @@
+#!/bin/sh
+# Tests the DoH/DoT blocking switch (abl-doh-block.sh): what it adds, what it removes, and that it touches nothing
+# else. Runs on OpenWrt (a router or the rootfs container) with the real uci, on a firewall config and a blockset
+# config in its own temporary directory; the service, the firewall reload and the checks are stubs.
+# usage: sh tests/test-doh-block.sh
+# Prints one line per failed check and 'PASS n/n' or 'FAIL k/n' at the end; exit code 0 only on PASS.
+
+B="$(cd "$(dirname "$0")/.." && pwd)"
+S="${B}/usr/lib/adblock-lean/abl-doh-block.sh"
+T="$(mktemp -d)" || exit 1
+trap 'rm -rf "${T:?}"' EXIT
+
+n=0 fails=0
+check() {
+	n=$((n+1))
+	[ "${2}" = "${3}" ] && return 0
+	fails=$((fails+1))
+	printf 'FAIL %s\n  expected: %s\n  got:      %s\n' "${1}" "$(printf %s "${3}" | tr '\n' ' ')" "$(printf %s "${2}" | tr '\n' ' ')"
+}
+has() { case "${2}" in *"${3}"*) check "${1}" yes yes ;; *) check "${1}" "${2}" "...${3}..." ;; esac; }
+
+cat > "${T}/service" <<-EOF
+	#!/bin/sh
+	echo "\$1" >> "${T}/service.calls"
+	[ ! -f "${T}/service.fail" ] || { rm -f "${T}/service.fail"; exit 1; }
+EOF
+chmod 755 "${T}/service"
+
+export ABL_CFG_DIR="${T}/cfg" ABL_SERVICE="${T}/service" ABL_PID_DIR="${T}/pid" \
+	DOH_UCI="uci -c ${T}/uci -t ${T}/save" DOH_FW_RELOAD=true DOH_FW_CHECK=true DOH_DNS_CHECK=true DOH_ACTIVE_CHECK=true
+CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cfg/doh-block"
+U() { ${DOH_UCI} "$@"; }
+
+reset() { # 1: value of raw_block_lists
+	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail"
+	mkdir -p "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid"
+	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\n' "${1-hagezi:pro hagezi:tif}" > "${CFG}"
+	cat > "${T}/uci/firewall" <<-EOF
+		config zone
+			option name 'lan'
+			list network 'lan'
+
+		config zone
+			option name 'wan'
+			list network 'wan'
+
+		config rule
+			option name 'Allow-Ping'
+			option src 'wan'
+			option proto 'icmp'
+			option target 'ACCEPT'
+	EOF
+}
+snap() { cat "${CFG}"; U show firewall; cat "${SUBS}" 2>/dev/null; }
+lists() { sed -n 's/^raw_block_lists="\(.*\)"$/\1/p' "${CFG}"; }
+rule() { U show firewall.abl_doh_block 2>/dev/null | sort; }
+run() { out="$(sh "${S}" "$@" 2>&1)"; rc=$?; }
+calls() { cat "${T}/service.calls" 2>/dev/null | tr '\n' ' '; }
+
+# clean system: on, on again, off
+reset; before="$(snap)"
+run status
+check "status on a clean system" "${out}" "state=off
+list=none
+rule=none"
+run on
+check "on: exit code" "${rc}" 0
+check "on: the list is appended" "$(lists)" "hagezi:pro hagezi:tif hagezi:doh"
+check "on: exactly our rule" "$(rule)" "firewall.abl_doh_block.dest='*'
+firewall.abl_doh_block.dest_port='853'
+firewall.abl_doh_block.name='Adblock-lean-plus-Block-DoT-DoQ'
+firewall.abl_doh_block.proto='tcp udp'
+firewall.abl_doh_block.src='lan'
+firewall.abl_doh_block.target='REJECT'
+firewall.abl_doh_block=rule"
+check "on: nothing else changed in the firewall" "$(U show firewall | grep -v '^firewall\.abl_doh_block')" "$(printf '%s\n' "${before}" | grep '^firewall\.')"
+check "on: the other config lines are untouched" "$(grep -v '^raw_block_lists' "${CFG}")" "$(printf '%s\n' "${before}" | grep -v -e '^raw_block_lists' -e '^firewall\.')"
+check "on: lists are updated once" "$(calls)" "start "
+run status
+check "status after on" "${out}" "state=on
+list=added
+rule=added"
+after="$(snap)"; run on
+check "on again: nothing changes" "$(snap)" "${after}"
+check "on again: no second update" "$(calls)" "start "
+run off
+check "off: exit code" "${rc}" 0
+check "off: everything is as before" "$(snap)" "${before}"
+check "off: the marker is gone" "$([ -f "${MARK}" ] && echo file)" ""
+check "off: lists are updated" "$(calls)" "start start "
+
+# off without a preceding on removes nothing, even if the user has the same settings
+reset "hagezi:pro hagezi:doh"
+U set firewall.abl_doh_block=rule; U set firewall.abl_doh_block.src=lan; U set firewall.abl_doh_block.dest_port=853
+U set firewall.abl_doh_block.target=REJECT; U commit firewall; before="$(snap)"
+run off
+check "off without on: nothing removed" "$(snap)" "${before}"
+check "off without on: no update" "$(calls)" ""
+
+# the user already has the list: only the rule is ours
+reset "hagezi:doh hagezi:pro"; before="$(snap)"
+run on; check "own list: not added twice" "$(lists)" "hagezi:doh hagezi:pro"
+run status; has "own list: reported as yours" "${out}" "list=yours"
+run off; check "own list: kept by off" "$(snap)" "${before}"
+
+# the full bypass list covers the DoH list
+reset "hagezi:doh-vpn-proxy-bypass"
+run on; check "full list present: nothing appended" "$(lists)" "hagezi:doh-vpn-proxy-bypass"
+
+# the user already blocks port 853 from lan: no second rule, and theirs survives off
+reset
+U add firewall rule >/dev/null; U set 'firewall.@rule[-1].name=mine'; U set 'firewall.@rule[-1].src=lan'
+U set 'firewall.@rule[-1].dest=wan'; U set 'firewall.@rule[-1].dest_port=853'; U set 'firewall.@rule[-1].target=REJECT'
+U commit firewall; before="$(snap)"
+run on; check "own rule: none added" "$(rule)" ""
+check "own rule: the list is added" "$(lists)" "hagezi:pro hagezi:tif hagezi:doh"
+run off; check "own rule: kept by off" "$(snap)" "${before}"
+
+# a rule for one device only is not the same thing
+reset
+U add firewall rule >/dev/null; U set 'firewall.@rule[-1].src=lan'; U set 'firewall.@rule[-1].src_ip=192.168.1.5'
+U set 'firewall.@rule[-1].dest_port=853'; U set 'firewall.@rule[-1].target=REJECT'; U commit firewall
+run on; has "narrow rule: ours is still added" "$(rule)" "dest_port='853'"
+
+# our rule edited by the user afterwards is kept
+reset; run on
+U set firewall.abl_doh_block.src_ip=192.168.1.7; U commit firewall; edited="$(rule)"
+run off
+check "edited rule: kept" "$(rule)" "${edited}"
+check "edited rule: the list is removed" "$(lists)" "hagezi:pro hagezi:tif"
+has "edited rule: the user is told" "${out}" "changed"
+
+# list added by us and then removed by hand: off removes the rule only and succeeds
+reset; before="$(snap)"; run on
+sed -i 's/ hagezi:doh"/"/' "${CFG}"; run status; has "partial state is reported" "${out}" "state=partial"
+run off; check "partial: off succeeds" "${rc}" 0
+check "partial: back to the start" "$(snap)" "${before}"
+
+# somebody's uncommitted firewall changes: refuse
+reset; U set firewall.@zone[0].forward=ACCEPT; before="$(snap)"
+run on
+check "pending changes: refused" "$([ "${rc}" != 0 ] && echo refused)" refused
+check "pending changes: nothing touched" "$(snap)" "${before}"
+
+# a section with our name that we did not create
+reset; U set firewall.abl_doh_block=rule; U set firewall.abl_doh_block.target=ACCEPT; U commit firewall; before="$(snap)"
+run on
+check "foreign section with our name: refused" "$([ "${rc}" != 0 ] && echo refused)" refused
+check "foreign section with our name: untouched" "$(snap)" "${before}"
+
+# adblock-lean busy
+reset; before="$(snap)"; echo "$$" > "${T}/pid/adblock-lean.pid"
+run on
+check "busy: refused" "$([ "${rc}" != 0 ] && echo refused)" refused
+check "busy: nothing touched" "$(snap)" "${before}"
+
+# the list update fails: everything is put back
+reset; before="$(snap)"; : > "${T}/service.fail"
+run on
+check "failed update: exit code" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "failed update: everything put back" "$(snap)" "${before}"
+check "failed update: not marked as on" "$([ -f "${MARK}" ] && echo file)" ""
+check "failed update: lists rebuilt after putting back" "$(calls)" "start start "
+
+# the checks after the change fail: put back
+reset; before="$(snap)"; DOH_DNS_CHECK=false; run on; DOH_DNS_CHECK=true
+check "failed check: everything put back" "$(snap)" "${before}"
+
+# adblock-lean not filtering (stopped or paused by the user): settings only, no update
+reset; DOH_ACTIVE_CHECK=false; run on; DOH_ACTIVE_CHECK=true
+check "inactive: no update started" "$(calls)" ""
+check "inactive: the list is set" "$(lists)" "hagezi:pro hagezi:tif hagezi:doh"
+
+# the web interface's subscription file: our line goes, a line the user had stays
+reset; printf '1 raw hagezi:pro\n' > "${SUBS}"; run on
+printf '1 raw hagezi:doh\n' >> "${SUBS}"; run off
+check "subscriptions: the line added after on is removed" "$(cat "${SUBS}")" "1 raw hagezi:pro"
+reset; printf '1 raw hagezi:pro\n0 raw hagezi:doh my name\n' > "${SUBS}"; run on; run off
+check "subscriptions: the user's own line stays" "$(cat "${SUBS}")" "1 raw hagezi:pro
+0 raw hagezi:doh my name"
+
+if [ "${fails}" = 0 ]; then echo "PASS ${n}/${n}"; else echo "FAIL ${fails}/${n}"; exit 1; fi

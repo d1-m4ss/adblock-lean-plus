@@ -16,6 +16,8 @@ var callSetSchedule = rpc.declare({ object: 'luci.adblock-lean', method: 'set_sc
 var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', expect: { '': {} } });
 var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscriptions', params: [ 'text', 'dry_run' ], expect: { '': {} } });
 var callCatalog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_catalog', expect: { '': {} } });
+var callGetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'get_doh_block', expect: { '': {} } });
+var callSetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'set_doh_block', params: [ 'enable' ], expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text', 'dry_run' ], expect: { '': {} } });
 
@@ -120,7 +122,46 @@ function row(label, value) {
 
 return view.extend({
 	load: function() {
-		return callStatus();
+		var self = this;
+		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}) ]).then(function(r) {
+			self.doh = r[1];
+			return r[0];
+		});
+	},
+
+	// the switch "block encrypted DNS bypass": the list hagezi:doh and a firewall rule for port 853
+	renderDoh: function(d) {
+		if (!d || !d.available)
+			return E('p', { 'class': 'cbi-value-description' }, _('Not available.'));
+		var on = d.state === 'on' || d.state === 'partial';
+		var words = { added: _('added by this switch'), yours: _('your own setting, left as it is'), none: _('not set'),
+			missing: _('missing'), changed: _('changed by you') };
+		var box = E('input', { 'type': 'checkbox', 'id': 'abl-doh', 'checked': on ? '' : null, 'disabled': d.running ? '' : null,
+			'change': L.bind(this.handleDoh, this) });
+		return E('div', {}, [
+			E('label', { 'style': 'display:flex;gap:.6em;align-items:center' }, [ box,
+				E('strong', {}, d.running ? _('Working…') : on ? _('ON') : _('OFF')),
+				d.state === 'partial' ? E('em', { 'style': 'color:#c62828' }, _('incomplete: switch off and on again')) : '' ]),
+			E('table', { 'class': 'table', 'style': 'margin-top:.5em' }, [
+				row(_('List of DoH/DoT servers (hagezi:doh)'), words[d.list] || d.list || '-'),
+				row(_('Firewall: reject port 853 (DoT, DoQ) from lan'), words[d.rule] || d.rule || '-')
+			]),
+			d.log ? E('pre', { 'style': 'white-space:pre-wrap;margin-top:.5em' }, document.createTextNode(d.log)) : ''
+		]);
+	},
+
+	handleDoh: function(ev) {
+		var self = this, box = ev.target, enable = box.checked;
+		if (enable && !confirm(_('Block encrypted DNS bypass? Devices can no longer use public DoH/DoT servers by name or port 853. iCloud Private Relay and Cloudflare WARP registration stop working. DoH to a bare IP address is not blocked.'))) {
+			box.checked = false;
+			return;
+		}
+		box.disabled = true;
+		return callSetDoh(enable ? 1 : 0).then(function(r) {
+			if (!r.ok)
+				ui.addNotification(null, E('p', {}, document.createTextNode(r.error || _('Action failed'))), 'error');
+			return self.refresh();
+		});
 	},
 
 	renderStatus: function(st) {
@@ -557,8 +598,10 @@ return view.extend({
 
 	refresh: function() {
 		var self = this;
-		return callStatus().then(function(st) {
+		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}) ]).then(function(r) {
+			var st = r[0];
 			self.status = st;
+			dom.content(document.getElementById('abl-doh-section'), self.renderDoh(r[1]));
 			// do not rebuild the status table while the schedule selector has focus (open or being changed);
 			// an unapplied pick is kept by renderSchedule() when the table is rebuilt
 			var sel = document.getElementById('abl-schedule');
@@ -584,6 +627,12 @@ return view.extend({
 				E('h3', {}, _('Status')),
 				E('div', { 'id': 'abl-status' }, this.renderStatus(st)),
 				E('div', { 'id': 'abl-buttons', 'style': 'margin-top:1em' }, this.renderButtons(st))
+			]),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Block encrypted DNS bypass')),
+				E('p', { 'class': 'cbi-value-description' },
+					_('Stops devices from going around this filter with their own encrypted DNS (DoH, DoT, DoQ).')),
+				E('div', { 'id': 'abl-doh-section' }, this.renderDoh(this.doh))
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Router resources')),

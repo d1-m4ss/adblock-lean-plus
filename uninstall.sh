@@ -241,6 +241,11 @@ fi
 
 if [ "$blocker" = 1 ]; then
 	step "Blocker"
+	# the DoH/DoT blocking switch, if it was used: remove the firewall rule and list it added (no list update here)
+	if [ -f "$CFG/doh-block" ] && [ -f /usr/lib/adblock-lean/abl-doh-block.sh ]; then
+		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off >/dev/null 2>&1 ||
+			{ say "  WARNING: could not remove the DoH/DoT blocking rule (firewall.abl_doh_block)"; failed="$failed doh-block"; }
+	fi
 	# adblock-lean's own uninstall: stops filtering, removes scripts, boot and cron entries and addnmounts.
 	# It always keeps the settings here: they (and the DoH marker among them) go at the end, once all else worked.
 	if [ -x "$SVC" ]; then
