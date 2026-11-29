@@ -94,6 +94,7 @@ set_lists() {
 	mv "${tmp}" "${CFG}" || { rm -f "${tmp}"; return 1; }
 }
 lists_with() { local v; v="$(lists)"; echo "${v:+${v} }${LIST}"; }
+list_in_line() ( set -f; has_token "${LIST}" $(lists) )
 lists_without() ( set -f
 	out=''
 	for w in $(lists); do [ "${w}" = "${LIST}" ] || out="${out:+${out} }${w}"; done
@@ -266,7 +267,14 @@ update_lists() { # 1: 1 if our list must be in the new set
 			say "the update did not install a new blocklist with the intended lists"
 			return 1
 		fi
-		busy || return 1
+		if ! busy; then
+			# stopped meanwhile (or left without a blocklist): do not start it again behind the user's back
+			if [ "${WAS_ACTIVE}" = 1 ] && ! ${ACTIVE_CHECK}; then
+				WAS_ACTIVE=0
+				say "WARNING: adblock-lean is not filtering now (stopped, or the update failed): not started again ('Update lists now')"
+			fi
+			return 1
+		fi
 		try=$((try+1))
 	done
 	return 1
@@ -282,13 +290,14 @@ put_back() {
 	if [ "${cur}" != "${OLD_LISTS}" ]; then
 		if [ "${cur}" = "${NEW_LISTS}" ]; then cur="${OLD_LISTS}"
 		elif [ "${LIST_CHANGE}" = added ]; then cur="$(lists_without)"
-		elif [ "${LIST_CHANGE}" = removed ]; then cur="$(lists_with)"
+		elif [ "${LIST_CHANGE}" = removed ] && ! list_in_line; then cur="$(lists_with)"
 		fi
 		set_lists "${cur}" || say "WARNING: could not restore ${CFG}"
 	fi
 	if [ "${SUBS_CHANGED}" = 1 ]; then
 		if cmp -s "${SUBS}" "${LOCK}/subs.new"; then cp "${LOCK}/subs" "${SUBS}"
-		else awk -v s="${LIST}" '$2 == "raw" && $3 == s && NF == 3' "${LOCK}/subs" >> "${SUBS}"
+		elif ! awk -v s="${LIST}" '$2 == "raw" && $3 == s && NF == 3 { f = 1 } END { exit !f }' "${SUBS}"; then
+			awk -v s="${LIST}" '$2 == "raw" && $3 == s && NF == 3' "${LOCK}/subs" >> "${SUBS}"
 		fi
 	fi
 	if [ "${HAD_RULE}" = 0 ] && rule_exists; then del_rule; ${FW_RELOAD} >/dev/null 2>&1; fi
@@ -303,7 +312,12 @@ put_back() {
 interrupted() {
 	trap '' INT TERM HUP
 	say "interrupted"
-	if [ "${CHANGING}" = 1 ]; then LOCK_WAIT=2 UPDATED=0; put_back; fi
+	if [ "${CHANGING}" = 1 ]; then
+		local ran="${UPDATED}"
+		LOCK_WAIT=2 UPDATED=0
+		put_back
+		[ "${ran}" = 0 ] || say "WARNING: the blocklist was not rebuilt: it may differ from the settings until the next update ('Update lists now')"
+	fi
 	exit 1
 }
 
@@ -412,7 +426,7 @@ case "$1" in
 			[ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null || die "the switch is already running; nothing changed"
 			rm -rf "${LOCK}"; mkdir "${LOCK}" || die "can not create ${LOCK}"
 		}
-		trap 'unlock_engine; rm -rf "${LOCK:?}"' EXIT
+		trap 'unlock_engine; rm -f "${CFG}.doh.$$"; rm -rf "${LOCK:?}"' EXIT
 		trap interrupted INT TERM HUP
 		echo $$ > "${LOCK}/pid"
 		# a stopped list update must not leave adblock-lean looking inactive for the one that restores

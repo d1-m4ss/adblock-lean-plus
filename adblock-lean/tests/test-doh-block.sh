@@ -25,6 +25,7 @@ cat > "${T}/service" <<-EOF
 	[ ! -f "${T}/pid/adblock-lean.pid" ] || echo "locked-at-start" >> "${T}/lock.log"
 	[ ! -f "${T}/service.rewrite" ] || { rm -f "${T}/service.rewrite"; echo '# rewritten by adblock-lean' >> "${T}/cfg/blockset-01.conf"; }
 	[ ! -f "${T}/service.useradds" ] || { rm -f "${T}/service.useradds"; sed -i 's/^\\(raw_block_lists="[^"]*\\)"/\\1 hagezi:fake"/' "${T}/cfg/blockset-01.conf"; }
+	[ ! -f "${T}/service.stop" ] || { rm -f "${T}/service.stop"; : > "${T}/stopped"; exit 1; }
 	[ ! -f "${T}/service.kill" ] || { rm -f "${T}/service.kill"; kill -TERM \$PPID; exit 0; }
 	[ ! -f "${T}/service.fail" ] || { rm -f "${T}/service.fail"; exit 1; }
 	# what a real run records in list-status; one run can be told to restore the old set or to skip our list
@@ -42,7 +43,7 @@ CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cf
 U() { ${DOH_UCI} "$@"; }
 
 reset() { # 1: value of raw_block_lists
-	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log" "${T}/service.kill" "${T}/service.useradds" "${T}/service.otherfail"
+	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log" "${T}/service.kill" "${T}/service.useradds" "${T}/service.otherfail" "${T}/service.stop" "${T}/stopped"
 	mkdir -p "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid"
 	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\nadguard_block_lists="%s"\nhosts_block_lists=""\n' "${1-hagezi:pro hagezi:tif}" "${2-}" > "${CFG}"
 	cat > "${T}/uci/firewall" <<-EOF
@@ -283,6 +284,35 @@ stub "echo $$ > '${T}/pid/adblock-lean.pid'"; run on; DOH_SETTLE=true
 check "the engine overwrote our lock: refused" "$([ "${rc}" != 0 ] && echo refused)" refused
 check "the engine overwrote our lock: nothing touched" "$(snap)" "${before}"
 check "the engine overwrote our lock: it keeps the lock" "$(cat "${T}/pid/adblock-lean.pid" 2>/dev/null)" "$$"
+
+script() { printf '#!/bin/sh\n%s\n' "$2" > "${T}/$1"; chmod 755 "${T}/$1"; }
+
+# a failing run whose settings were meanwhile restored by someone else: nothing is added twice
+reset; printf '1 raw hagezi:pro\n' > "${SUBS}"; run on; echo '1 raw hagezi:doh' >> "${SUBS}"
+script dns-fail "echo '1 raw hagezi:doh' >> '${SUBS}'; sed -i 's/^\\(raw_block_lists=\"[^\"]*\\)\"/\\1 hagezi:doh hagezi:fake\"/' '${CFG}'; exit 1"
+DOH_DNS_CHECK="${T}/dns-fail"; run off; DOH_DNS_CHECK=true
+check "put back: the subscription line is there once" "$(grep -c '^1 raw hagezi:doh$' "${SUBS}")" 1
+check "put back: our list is there once" "$(lists)" "hagezi:pro hagezi:tif hagezi:doh hagezi:fake"
+
+# TERM while the config is being rewritten: no temporary file stays behind
+reset; mkdir -p "${T}/bin"
+script bin/awk "case \"\$*\" in *val=*) [ ! -f '${T}/awk.kill' ] || { rm -f '${T}/awk.kill'; kill -TERM \$PPID; } ;; esac; exec $(command -v awk) \"\$@\""
+before="$(snap)"; : > "${T}/awk.kill"; OLDPATH="${PATH}"; PATH="${T}/bin:${PATH}"; run on; PATH="${OLDPATH}"
+check "TERM during a rewrite: no temporary file left" "$(ls "${T}/cfg" | grep -c '\.doh\.')" 0
+check "TERM during a rewrite: put back" "$(snap)" "${before}"
+
+# TERM after the blocklists were rebuilt: the user is told that the loaded set may not match the settings
+reset; script dns-kill 'kill -TERM $PPID; exit 0'
+DOH_DNS_CHECK="${T}/dns-kill"; run on; DOH_DNS_CHECK=true
+has "TERM after the update: warned" "${out}" "WARNING: the blocklist was not rebuilt"
+check "TERM after the update: nothing downloaded again" "$(calls)" "start "
+
+# adblock-lean stopped while the switch updates it: it stays stopped
+reset; before="$(snap)"; script active "[ ! -f '${T}/stopped' ]"; : > "${T}/service.stop"
+DOH_ACTIVE_CHECK="${T}/active"; run on; DOH_ACTIVE_CHECK=true
+check "stopped meanwhile: not started again" "$(calls)" "start "
+check "stopped meanwhile: put back" "$(snap)" "${before}"
+has "stopped meanwhile: the user is told" "${out}" "not filtering"
 
 # a user rule that is disabled or covers one address family only does not count as blocking
 for opt in "enabled=false" "enabled=off" "enabled=no" "family=ipv6" "device=eth0"; do
