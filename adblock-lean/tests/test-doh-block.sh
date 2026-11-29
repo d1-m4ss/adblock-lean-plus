@@ -37,7 +37,7 @@ EOF
 chmod 755 "${T}/service"
 
 export ABL_CFG_DIR="${T}/cfg" ABL_SERVICE="${T}/service" ABL_PID_DIR="${T}/pid" \
-	DOH_UCI="uci -c ${T}/uci -t ${T}/save" DOH_FW_RELOAD=true DOH_FW_CHECK=true DOH_DNS_CHECK=true DOH_ACTIVE_CHECK=true DOH_UPSTREAM_CHECK=true
+	DOH_UCI="uci -c ${T}/uci -t ${T}/save" DOH_FW_RELOAD=true DOH_FW_CHECK=true DOH_DNS_CHECK=true DOH_ACTIVE_CHECK=true DOH_UPSTREAM_CHECK=true DOH_SETTLE=true
 CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cfg/doh-block"
 U() { ${DOH_UCI} "$@"; }
 
@@ -271,6 +271,18 @@ reset; : > "${T}/service.otherfail"; run on
 check "another list failed: still switched on" "${rc}" 0
 has "another list failed: named in a warning" "${out}" "WARNING: not downloaded"
 has "another list failed: its name" "${out}" "hagezi:pro"
+
+# the engine takes and clears its lock in two steps, so it can remove or overwrite ours right after we took it
+stub() { printf '#!/bin/sh\n[ -f "%s" ] || exit 0\nrm -f "%s"\n%s\n' "${T}/once" "${T}/once" "$1" > "${T}/settle"; chmod 755 "${T}/settle"; : > "${T}/once"; DOH_SETTLE="${T}/settle"; }
+reset; echo 999999 > "${T}/pid/adblock-lean.pid"
+stub "rm -rf '${T}/pid'"; run on; DOH_SETTLE=true
+check "stale lock cleared by the engine under our feet: lock taken again" "${rc}" 0
+check "stale lock cleared: the settle step ran" "$([ -f "${T}/once" ] && echo not-run)" ""
+reset; before="$(snap)"
+stub "echo $$ > '${T}/pid/adblock-lean.pid'"; run on; DOH_SETTLE=true
+check "the engine overwrote our lock: refused" "$([ "${rc}" != 0 ] && echo refused)" refused
+check "the engine overwrote our lock: nothing touched" "$(snap)" "${before}"
+check "the engine overwrote our lock: it keeps the lock" "$(cat "${T}/pid/adblock-lean.pid" 2>/dev/null)" "$$"
 
 # a user rule that is disabled or covers one address family only does not count as blocking
 for opt in "enabled=false" "enabled=off" "enabled=no" "family=ipv6" "device=eth0"; do

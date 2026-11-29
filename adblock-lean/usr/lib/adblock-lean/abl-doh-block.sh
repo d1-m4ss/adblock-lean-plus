@@ -50,6 +50,7 @@ active_check() { ls /tmp/dnsmasq*.d/abl-* >/dev/null 2>&1; }
 FW_CHECK="${DOH_FW_CHECK:-fw_check}" DNS_CHECK="${DOH_DNS_CHECK:-dns_check}" ACTIVE_CHECK="${DOH_ACTIVE_CHECK:-active_check}"
 LOCAL_CHECK="${DOH_LOCAL_CHECK:-local_check}" UPSTREAM_CHECK="${DOH_UPSTREAM_CHECK:-upstream_check}"
 FW_RELOAD="${DOH_FW_RELOAD:-/etc/init.d/firewall reload}"
+SETTLE="${DOH_SETTLE:-sleep 1}"
 
 # blockset config with the lowest id
 blockset_cfg() {
@@ -182,8 +183,13 @@ lock_engine() { # 1: how many times to wait 2 s for a running update
 	mkdir -p "${PID_DIR}" || return 1
 	while :; do
 		if ( set -C; echo $$ > "${PID_DIR}/adblock-lean.pid" ) 2>/dev/null; then
-			echo doh-switch > "${PID_DIR}/adblock-lean.action"
-			return 0
+			# the engine takes and clears its lock in two steps: wait, then make sure ours is still there
+			${SETTLE}
+			if [ "$(cat "${PID_DIR}/adblock-lean.pid" 2>/dev/null)" = "$$" ]; then
+				echo doh-switch > "${PID_DIR}/adblock-lean.action"
+				return 0
+			fi
+			mkdir -p "${PID_DIR}" || return 1 # the engine's cleanup removes the directory
 		fi
 		[ "${i}" -lt "$(( ${1:-0} + 2 ))" ] || return 1
 		if busy; then [ "${i}" -lt "${1:-0}" ] || return 1; sleep 2
