@@ -22,6 +22,8 @@ has() { case "${2}" in *"${3}"*) check "${1}" yes yes ;; *) check "${1}" "${2}" 
 cat > "${T}/service" <<-EOF
 	#!/bin/sh
 	echo "\$1" >> "${T}/service.calls"
+	[ ! -f "${T}/pid/adblock-lean.pid" ] || echo "locked-at-start" >> "${T}/lock.log"
+	[ ! -f "${T}/service.rewrite" ] || { rm -f "${T}/service.rewrite"; echo '# rewritten by adblock-lean' >> "${T}/cfg/blockset-01.conf"; }
 	[ ! -f "${T}/service.fail" ] || { rm -f "${T}/service.fail"; exit 1; }
 	# what a real run records in list-status; one run can be told to restore the old set or to skip our list
 	now=\$(date +%s) good=1 state=ok
@@ -37,9 +39,9 @@ CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cf
 U() { ${DOH_UCI} "$@"; }
 
 reset() { # 1: value of raw_block_lists
-	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped"
+	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log"
 	mkdir -p "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid"
-	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\n' "${1-hagezi:pro hagezi:tif}" > "${CFG}"
+	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\nadguard_block_lists="%s"\nhosts_block_lists=""\n' "${1-hagezi:pro hagezi:tif}" "${2-}" > "${CFG}"
 	cat > "${T}/uci/firewall" <<-EOF
 		config zone
 			option name 'lan'
@@ -184,16 +186,52 @@ reset; printf '1 raw hagezi:pro\n0 raw hagezi:doh my name\n' > "${SUBS}"; run on
 check "subscriptions: the user's own line stays" "$(cat "${SUBS}")" "1 raw hagezi:pro
 0 raw hagezi:doh my name"
 
-# the update "succeeds" but the old set was restored, or our list was skipped: not switched on or off
+# the update "succeeds" but the old set was restored, or our list was skipped: not switched on
 reset; before="$(snap)"; : > "${T}/service.restored"; run on
 check "old set restored: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
 check "old set restored: settings put back" "$(snap)" "${before}"
 reset; before="$(snap)"; : > "${T}/service.skipped"; run on
 check "our list skipped: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
 check "our list skipped: settings put back" "$(snap)" "${before}"
-reset; run on; after="$(snap)"; : > "${T}/service.restored"; run off
-check "off with the old set restored: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
-check "off with the old set restored: still on" "$(snap)" "${after}"
+
+# switching off does not depend on a working download: settings go back, the user is told about the old list
+for how in restored fail; do
+	reset; before="$(snap)"; run on; : > "${T}/service.${how}"; run off
+	check "off, update ${how}: exit code" "${rc}" 0
+	check "off, update ${how}: settings are as before" "$(snap)" "${before}"
+	has "off, update ${how}: the user is warned" "${out}" "WARNING"
+done
+
+# the engine rewrites its config during the update (fix-up after a version change): not our business
+reset; : > "${T}/service.rewrite"; run on
+check "config rewritten during the update: on succeeds" "${rc}" 0
+check "config rewritten: the engine's change stays" "$(grep -c 'rewritten by' "${CFG}")" 1
+reset; : > "${T}/service.rewrite"; : > "${T}/service.fail"; run on
+check "rewritten and failed: our list taken out again" "$(lists)" "hagezi:pro hagezi:tif"
+check "rewritten and failed: the engine's change stays" "$(grep -c 'rewritten by' "${CFG}")" 1
+
+# the nightly update cannot read half-changed settings: adblock-lean's lock is held while they change,
+# and free again when the update is started
+reset
+printf '#!/bin/sh\n[ ! -f "%s" ] || echo held >> "%s"\n' "${T}/pid/adblock-lean.pid" "${T}/lock.log" > "${T}/fwreload"
+chmod 755 "${T}/fwreload"; DOH_FW_RELOAD="${T}/fwreload"; run on; DOH_FW_RELOAD=true
+check "lock held while changing, free at start" "$(cat "${T}/lock.log" 2>/dev/null)" held
+check "lock released afterwards" "$([ -f "${T}/pid/adblock-lean.pid" ] && echo left)" ""
+
+# the same list under another name is recognised as the user's
+H=https://raw.githubusercontent.com/hagezi/dns-blocklists/main
+for src in "${H}/wildcard/doh-onlydomains.txt" "${H}/wildcard/doh-vpn-proxy-bypass-onlydomains.txt" HaGeZi:DoH \
+	https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/doh-onlydomains.txt \
+	https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/dnsmasq/doh.txt; do
+	reset "${src}"; run on; check "same list as ${src##*/}: not added again" "$(lists)" "${src}"
+	run status; has "same list as ${src##*/}: yours" "${out}" "list=yours"
+done
+for src in "${H}/adblock/doh.txt" https://adguardteam.github.io/HostlistsRegistry/assets/filter_52.txt; do
+	reset hagezi:pro "${src}"; run on; check "in the AdGuard lists (${src##*/}): not added" "$(lists)" hagezi:pro
+done
+for src in https://lists.invalid/doh.txt "${H}/ips/doh.txt" "${H}/wildcard/pro-onlydomains.txt"; do
+	reset "${src}"; run on; check "another list (${src##*/}): ours is added" "$(lists)" "${src} hagezi:doh"
+done
 
 # a user rule that is disabled or covers one address family only does not count as blocking
 for opt in "enabled=false" "enabled=off" "enabled=no" "family=ipv6" "device=eth0"; do

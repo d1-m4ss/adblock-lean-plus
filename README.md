@@ -414,7 +414,10 @@ domain check takes a plain domain name.
 
 - **On** adds the list `hagezi:doh` and the firewall rule `firewall.abl_doh_block` (reject tcp/udp 853 forwarded from
   `lan`), then updates the lists. A list or an equivalent rule that you already have is noted as yours.
-- **Off** removes exactly what *On* added; yours stay, and so does the rule if you edited it.
+- **Off** removes exactly what *On* added; yours stay, and so does the rule if you edited it. If the lists cannot be
+  downloaded then, the settings are still switched off and the old blocklist stays until the next successful update.
+- The list counts as yours under any of its names (`hagezi:doh`, the full bypass list, their HaGeZi URLs, in any
+  block list setting).
 - Before changing anything it refuses if the firewall config has unapplied changes or adblock-lean is busy; after the
   change it checks that nothing else changed and that the router resolves names, otherwise it puts everything back.
 - Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server.
