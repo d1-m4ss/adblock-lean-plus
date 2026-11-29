@@ -157,6 +157,7 @@ return view.extend({
 			return;
 		}
 		box.disabled = true;
+		this.dohShown = null;
 		return callSetDoh(enable ? 1 : 0).then(function(r) {
 			if (!r.ok)
 				ui.addNotification(null, E('p', {}, document.createTextNode(r.error || _('Action failed'))), 'error');
@@ -601,7 +602,12 @@ return view.extend({
 		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}) ]).then(function(r) {
 			var st = r[0];
 			self.status = st;
-			dom.content(document.getElementById('abl-doh-section'), self.renderDoh(r[1]));
+			// rebuild only on a change: a rebuild under the pointer would swallow the click on the switch
+			var doh = JSON.stringify(r[1]);
+			if (doh !== self.dohShown) {
+				self.dohShown = doh;
+				dom.content(document.getElementById('abl-doh-section'), self.renderDoh(r[1]));
+			}
 			// do not rebuild the status table while the schedule selector has focus (open or being changed);
 			// an unapplied pick is kept by renderSchedule() when the table is rebuilt
 			var sel = document.getElementById('abl-schedule');

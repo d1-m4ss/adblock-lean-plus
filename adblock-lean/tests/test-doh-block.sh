@@ -23,16 +23,21 @@ cat > "${T}/service" <<-EOF
 	#!/bin/sh
 	echo "\$1" >> "${T}/service.calls"
 	[ ! -f "${T}/service.fail" ] || { rm -f "${T}/service.fail"; exit 1; }
+	# what a real run records in list-status; one run can be told to restore the old set or to skip our list
+	now=\$(date +%s) good=1 state=ok
+	[ ! -f "${T}/service.restored" ] || { rm -f "${T}/service.restored"; good=0; }
+	[ ! -f "${T}/service.skipped" ] || { rm -f "${T}/service.skipped"; state=fail; }
+	printf 'run %s %s\nlist %s %s %s 100 - hagezi:doh\n' "\$now" "\$good" "\$state" "\$now" "\$now" > "${T}/cfg/list-status"
 EOF
 chmod 755 "${T}/service"
 
 export ABL_CFG_DIR="${T}/cfg" ABL_SERVICE="${T}/service" ABL_PID_DIR="${T}/pid" \
-	DOH_UCI="uci -c ${T}/uci -t ${T}/save" DOH_FW_RELOAD=true DOH_FW_CHECK=true DOH_DNS_CHECK=true DOH_ACTIVE_CHECK=true
+	DOH_UCI="uci -c ${T}/uci -t ${T}/save" DOH_FW_RELOAD=true DOH_FW_CHECK=true DOH_DNS_CHECK=true DOH_ACTIVE_CHECK=true DOH_UPSTREAM_CHECK=true
 CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cfg/doh-block"
 U() { ${DOH_UCI} "$@"; }
 
 reset() { # 1: value of raw_block_lists
-	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail"
+	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped"
 	mkdir -p "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid"
 	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\n' "${1-hagezi:pro hagezi:tif}" > "${CFG}"
 	cat > "${T}/uci/firewall" <<-EOF
@@ -178,5 +183,33 @@ check "subscriptions: the line added after on is removed" "$(cat "${SUBS}")" "1 
 reset; printf '1 raw hagezi:pro\n0 raw hagezi:doh my name\n' > "${SUBS}"; run on; run off
 check "subscriptions: the user's own line stays" "$(cat "${SUBS}")" "1 raw hagezi:pro
 0 raw hagezi:doh my name"
+
+# the update "succeeds" but the old set was restored, or our list was skipped: not switched on or off
+reset; before="$(snap)"; : > "${T}/service.restored"; run on
+check "old set restored: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "old set restored: settings put back" "$(snap)" "${before}"
+reset; before="$(snap)"; : > "${T}/service.skipped"; run on
+check "our list skipped: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "our list skipped: settings put back" "$(snap)" "${before}"
+reset; run on; after="$(snap)"; : > "${T}/service.restored"; run off
+check "off with the old set restored: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "off with the old set restored: still on" "$(snap)" "${after}"
+
+# a user rule that is disabled or covers one address family only does not count as blocking
+for opt in "enabled=false" "enabled=off" "enabled=no" "family=ipv6" "device=eth0"; do
+	reset
+	U add firewall rule >/dev/null; U set 'firewall.@rule[-1].src=lan'; U set 'firewall.@rule[-1].dest=wan'
+	U set 'firewall.@rule[-1].dest_port=853'; U set 'firewall.@rule[-1].target=REJECT'; U set "firewall.@rule[-1].${opt}"; U commit firewall
+	run on; has "user rule with ${opt}: ours is still added" "$(rule)" "dest_port='853'"
+done
+
+# the real check for "is a blocklist loaded" still works after the lists were read (globbing not left off)
+# (every 'set -f' must be inside a subshell function, so it must not stand on a line of its own)
+check "no globbing switched off for the rest of the script" "$(grep -c '^[[:space:]]*set -f' "${S}")" 0
+
+# without an internet connection 'off' still works: only what resolved before must resolve after
+reset; run on; DOH_UPSTREAM_CHECK=false; export DOH_UPSTREAM_CHECK; DOH_DNS_CHECK=''; DOH_LOCAL_CHECK=true; export DOH_LOCAL_CHECK
+run off; check "off while the internet is down" "${rc}" 0
+DOH_DNS_CHECK=true DOH_UPSTREAM_CHECK=true; unset DOH_LOCAL_CHECK
 
 if [ "${fails}" = 0 ]; then echo "PASS ${n}/${n}"; else echo "FAIL ${fails}/${n}"; exit 1; fi

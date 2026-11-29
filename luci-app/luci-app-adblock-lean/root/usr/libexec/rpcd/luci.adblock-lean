@@ -139,7 +139,8 @@ run_state() {
 	echo stopped
 }
 
-is_busy() { case "$(run_state)" in busy:*) return 0 ;; esac; return 1; }
+# busy: adblock-lean runs an action, or the DoH switch is changing the same settings
+is_busy() { doh_running && return 0; case "$(run_state)" in busy:*) return 0 ;; esac; return 1; }
 
 # entries in the active blockset: CNT from the metadata, else counted once and cached by path+mtime
 entries_count() {
@@ -493,6 +494,7 @@ m_action() {
 		start|stop|restart|pause|resume|enable|disable) ;;
 		*) reply_fail "unknown action"; return ;;
 	esac
+	! doh_running || { reply_fail "the DoH blocking switch is working, try again when it has finished"; return; }
 	state=$(run_state)
 	case "$state" in busy:*) reply_fail "adblock-lean is busy: ${state#busy:}"; return ;; esac
 	case "$name,$state" in

@@ -27,17 +27,25 @@ fw_check() { # present|absent
 	n=$(nft list ruleset 2>/dev/null | grep -c "${RULE_NAME}")
 	if [ "$1" = present ]; then [ "${n}" -gt 0 ]; else [ "${n}" = 0 ]; fi
 }
-dns_check() {
+retry() { # run "$@" until it succeeds, for about 20 s
 	local i=0
 	while [ "${i}" -lt 10 ]; do
-		nslookup openwrt.org 127.0.0.1 >/dev/null 2>&1 && return 0
+		"$@" && return 0
 		sleep 2; i=$((i+1))
 	done
 	return 1
 }
+local_check() { nslookup -type=a localhost 127.0.0.1 >/dev/null 2>&1; }
+upstream_check() { nslookup openwrt.org 127.0.0.1 >/dev/null 2>&1; }
+# dnsmasq answers; internet names must resolve only if they did before (switching off works while the line is down)
+dns_check() {
+	retry ${LOCAL_CHECK} || return 1
+	[ "${UPSTREAM_BEFORE}" != 1 ] || retry ${UPSTREAM_CHECK}
+}
 # is a blocklist loaded into dnsmasq now (not stopped or paused)?
 active_check() { ls /tmp/dnsmasq*.d/abl-* >/dev/null 2>&1; }
 FW_CHECK="${DOH_FW_CHECK:-fw_check}" DNS_CHECK="${DOH_DNS_CHECK:-dns_check}" ACTIVE_CHECK="${DOH_ACTIVE_CHECK:-active_check}"
+LOCAL_CHECK="${DOH_LOCAL_CHECK:-local_check}" UPSTREAM_CHECK="${DOH_UPSTREAM_CHECK:-upstream_check}"
 FW_RELOAD="${DOH_FW_RELOAD:-/etc/init.d/firewall reload}"
 
 # blockset config with the lowest id
@@ -52,7 +60,7 @@ has_token() { # 1: token, 2..: words
 	for w; do [ "${w}" = "${t}" ] && return 0; done
 	return 1
 }
-has_list() { set -f; has_token "${LIST}" $(lists) || has_token "${SUPERSET}" $(lists); }
+has_list() ( set -f; has_token "${LIST}" $(lists) || has_token "${SUPERSET}" $(lists) )
 
 # rewrite the value of raw_block_lists, keeping everything else in the file
 set_lists() {
@@ -63,12 +71,11 @@ set_lists() {
 	mv "${tmp}" "${CFG}" || { rm -f "${tmp}"; return 1; }
 }
 lists_with() { local v; v="$(lists)"; echo "${v:+${v} }${LIST}"; }
-lists_without() {
-	local w out=''
-	set -f
+lists_without() ( set -f
+	out=''
 	for w in $(lists); do [ "${w}" = "${LIST}" ] || out="${out:+${out} }${w}"; done
 	echo "${out}"
-}
+)
 
 sections() { u show firewall | sed -n "s/^firewall\.\([^.=]*\)=$1\$/\1/p"; }
 get() { u -q get "firewall.$1.$2"; }
@@ -94,12 +101,12 @@ rule_exists() { u -q get "${SEC}" >/dev/null; }
 rule_is_ours() { [ "$(u show "${SEC}" 2>/dev/null | sort)" = "$(our_rule_text | sort)" ]; }
 
 # a rule, not ours, that already rejects tcp and udp 853 for the whole lan towards the internet
-user_rule() {
-	local s o p
-	set -f
+user_rule() ( set -f
 	for s in $(sections rule); do
 		case "$(get "${s}" target)" in REJECT|DROP) ;; *) continue ;; esac
-		[ "$(get "${s}" enabled)" != 0 ] && [ "$(get "${s}" src)" = lan ] || continue
+		case "$(get "${s}" enabled)" in 0|no|off|false|disabled) continue ;; esac
+		case "$(get "${s}" family)" in ''|any) ;; *) continue ;; esac
+		[ "$(get "${s}" src)" = lan ] || continue
 		case "$(get "${s}" dest)" in wan|'*') ;; *) continue ;; esac
 		has_token 853 $(get "${s}" dest_port) || continue
 		p=" $(get "${s}" proto) "
@@ -108,13 +115,14 @@ user_rule() {
 			*' tcp '*) case "${p}" in *' udp '*) ;; *) continue ;; esac ;;
 			*) continue ;;
 		esac
-		for o in src_ip src_mac src_port dest_ip ipset mark extra start_time stop_time weekdays monthdays start_date stop_date limit; do
+		for o in src_ip src_mac src_port dest_ip src_device device direction ipset mark extra helper set_mark set_xmark \
+			set_dscp set_helper icmp_type start_time stop_time weekdays monthdays start_date stop_date limit; do
 			[ -z "$(get "${s}" "${o}")" ] || continue 2
 		done
 		return 0
 	done
 	return 1
-}
+)
 
 mark_get() { sed -n "s/^$1=//p" "${MARK}" 2>/dev/null; }
 
@@ -139,13 +147,17 @@ show_status() {
 	say "rule=${rule}"
 }
 
+busy() {
+	local pid=''
+	[ -f "${PID_DIR}/adblock-lean.pid" ] && read -r pid _ < "${PID_DIR}/adblock-lean.pid"
+	[ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null
+}
+
 # refuse while something else is changing the same settings
 precheck() {
-	local pid=''
 	[ "$(grep -c '^[[:space:]]*raw_block_lists="[^"]*"' "${CFG}")" = 1 ] ||
 		die "${CFG} must have exactly one raw_block_lists=\"...\" line; nothing changed"
-	[ -f "${PID_DIR}/adblock-lean.pid" ] && read -r pid _ < "${PID_DIR}/adblock-lean.pid"
-	[ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null || die "adblock-lean is busy, try again when it has finished; nothing changed"
+	! busy || die "adblock-lean is busy, try again when it has finished; nothing changed"
 	u show firewall >/dev/null 2>&1 || die "can not read the firewall config; nothing changed"
 	[ -z "$(u changes firewall)" ] ||
 		die "the firewall config has unapplied changes (LuCI or 'uci changes firewall'); apply or revert them first; nothing changed"
@@ -157,7 +169,8 @@ remember() {
 	OLD_CFG_REST="$(grep -v '^[[:space:]]*raw_block_lists=' "${CFG}")"
 	OLD_FW_REST="$(u show firewall | grep -v "^${SEC}[.=]")"
 	HAD_RULE=0; rule_exists && HAD_RULE=1
-	OLD_SUBS=0; [ -f "${SUBS}" ] && { cp -p "${SUBS}" "${LOCK}/subs" && OLD_SUBS=1; }
+	OLD_SUBS=0; [ ! -f "${SUBS}" ] || { cp -p "${SUBS}" "${LOCK}/subs" || die "can not back up ${SUBS}; nothing changed"; OLD_SUBS=1; }
+	UPSTREAM_BEFORE=0; ${UPSTREAM_CHECK} && UPSTREAM_BEFORE=1
 	cp -p "${CFG}" "${LOCK}/cfg" || die "can not back up ${CFG}; nothing changed"
 	OLD_MARK=0; [ -f "${MARK}" ] && { cp -p "${MARK}" "${LOCK}/mark" && OLD_MARK=1; }
 }
@@ -174,10 +187,32 @@ add_rule() {
 }
 del_rule() { u delete "${SEC}" && u commit firewall; }
 
-update_lists() {
+# Did the run started at $1 install a new set (not the old one from backup), and with our list if $2 is 1?
+# 'service adblock-lean start' exits 0 also when it restored the backup or skipped a list that failed to download.
+run_good() {
+	awk -v t="$1" -v want="$2" -v l="${LIST}" '
+		$1 == "run" && $2 >= t && $3 == 1 { run = 1 }
+		$1 == "list" && $7 == l && $2 == "ok" && $3 >= t { got = 1 }
+		END { exit !(run && (want != 1 || got)) }' "${CFG_DIR}/list-status" 2>/dev/null
+}
+
+update_lists() { # 1: 1 if our list must be in the new set
+	local try=0 i t0
 	${ACTIVE_CHECK} || [ "${WAS_ACTIVE}" = 1 ] || { say "adblock-lean is not filtering now: the lists take effect at its next start"; return 0; }
 	say "updating the blocklists (about a minute)"
-	"${SERVICE}" start >/dev/null 2>&1
+	while [ "${try}" -lt 3 ]; do
+		# the nightly update may have started meanwhile
+		i=0; while busy && [ "${i}" -lt 60 ]; do sleep 2; i=$((i+1)); done
+		t0="$(date +%s)"
+		if "${SERVICE}" start >/dev/null 2>&1; then
+			run_good "${t0}" "$1" && return 0
+			say "the update did not install a new blocklist with the intended lists"
+			return 1
+		fi
+		busy || return 1
+		try=$((try+1))
+	done
+	return 1
 }
 
 put_back() {
@@ -225,7 +260,7 @@ switch_on() {
 	if [ "${rule}" = added ]; then add_rule && ${FW_RELOAD} >/dev/null 2>&1 || { put_back; die "could not add the firewall rule"; }
 		say "added the firewall rule ${RULE_NAME}"
 	else say "port 853 is already blocked by your own firewall rule: none added"; fi
-	[ "${list}" != added ] || update_lists || { put_back; die "the list update failed; nothing is switched on"; }
+	[ "${list}" != added ] || update_lists 1 || { put_back; die "the list update failed; nothing is switched on"; }
 	verify "${new}" "$([ "${rule}" = added ] && echo present || echo any)" || { put_back; die "nothing is switched on"; }
 	say "switched on"
 }
@@ -262,7 +297,9 @@ case "$1" in
 	on|off)
 		mkdir "${LOCK}" 2>/dev/null || {
 			# a lock left by an interrupted run (its process is gone) is taken over
-			kill -0 "$(cat "${LOCK}/pid" 2>/dev/null)" 2>/dev/null && die "the switch is already running; nothing changed"
+			pid="$(cat "${LOCK}/pid" 2>/dev/null)"
+			[ -n "${pid}" ] || { sleep 2; pid="$(cat "${LOCK}/pid" 2>/dev/null)"; } # just taken: pid not written yet
+			[ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null || die "the switch is already running; nothing changed"
 			rm -rf "${LOCK}"; mkdir "${LOCK}" || die "can not create ${LOCK}"
 		}
 		trap 'rm -rf "${LOCK:?}"' EXIT
