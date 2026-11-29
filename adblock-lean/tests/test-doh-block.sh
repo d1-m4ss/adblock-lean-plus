@@ -25,6 +25,7 @@ cat > "${T}/service" <<-EOF
 	[ ! -f "${T}/pid/adblock-lean.pid" ] || echo "locked-at-start" >> "${T}/lock.log"
 	[ ! -f "${T}/service.rewrite" ] || { rm -f "${T}/service.rewrite"; echo '# rewritten by adblock-lean' >> "${T}/cfg/blockset-01.conf"; }
 	[ ! -f "${T}/service.useradds" ] || { rm -f "${T}/service.useradds"; sed -i 's/^\\(raw_block_lists="[^"]*\\)"/\\1 hagezi:fake"/' "${T}/cfg/blockset-01.conf"; }
+	[ ! -f "${T}/service.kill2" ] || [ "\$(grep -c . "${T}/service.calls")" != 2 ] || { rm -f "${T}/service.kill2"; kill -TERM \$PPID; exit 0; }
 	[ ! -f "${T}/service.stop" ] || { rm -f "${T}/service.stop"; : > "${T}/stopped"; exit 1; }
 	[ ! -f "${T}/service.kill" ] || { rm -f "${T}/service.kill"; kill -TERM \$PPID; exit 0; }
 	[ ! -f "${T}/service.fail" ] || { rm -f "${T}/service.fail"; exit 1; }
@@ -43,7 +44,7 @@ CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cf
 U() { ${DOH_UCI} "$@"; }
 
 reset() { # 1: value of raw_block_lists
-	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log" "${T}/service.kill" "${T}/service.useradds" "${T}/service.otherfail" "${T}/service.stop" "${T}/stopped"
+	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log" "${T}/service.kill" "${T}/service.useradds" "${T}/service.otherfail" "${T}/service.stop" "${T}/stopped" "${T}/service.kill2" "${T}/awk.count"
 	mkdir -p "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid"
 	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\nadguard_block_lists="%s"\nhosts_block_lists=""\n' "${1-hagezi:pro hagezi:tif}" "${2-}" > "${CFG}"
 	cat > "${T}/uci/firewall" <<-EOF
@@ -313,6 +314,15 @@ DOH_ACTIVE_CHECK="${T}/active"; run on; DOH_ACTIVE_CHECK=true
 check "stopped meanwhile: not started again" "$(calls)" "start "
 check "stopped meanwhile: put back" "$(snap)" "${before}"
 has "stopped meanwhile: the user is told" "${out}" "not filtering"
+
+# TERM while a failed run is being put back: the settings are still restored, and a cut-off rebuild is reported
+reset; before="$(snap)"; : > "${T}/service.kill2"; DOH_DNS_CHECK=false; run on; DOH_DNS_CHECK=true
+check "TERM during the rebuild after a failure: put back" "$(snap)" "${before}"
+has "TERM during the rebuild after a failure: warned" "${out}" "WARNING: the blocklist was not rebuilt"
+reset; before="$(snap)"; mkdir -p "${T}/bin"
+script bin/awk "case \"\$*\" in *val=*) echo x >> '${T}/awk.count'; [ \"\$(grep -c x '${T}/awk.count')\" != 2 ] || kill -TERM \$PPID ;; esac; exec $(command -v awk) \"\$@\""
+OLDPATH="${PATH}"; PATH="${T}/bin:${PATH}"; DOH_DNS_CHECK=false; run on; DOH_DNS_CHECK=true; PATH="${OLDPATH}"
+check "TERM while the list line is put back: restored anyway" "$(snap)" "${before}"
 
 # a user rule that is disabled or covers one address family only does not count as blocking
 for opt in "enabled=false" "enabled=off" "enabled=no" "family=ipv6" "device=eth0"; do

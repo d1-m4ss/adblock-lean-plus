@@ -18,7 +18,7 @@ SEC=firewall.abl_doh_block
 RULE_NAME=Adblock-lean-plus-Block-DoT-DoQ
 
 # state of this run, for put_back
-CHANGING=0 UPDATED=0 LOCK_WAIT=60 NEW_LISTS='' LIST_CHANGE=none
+CHANGING=0 UPDATED=0 REBUILDING=0 LOCK_WAIT=60 NEW_LISTS='' LIST_CHANGE=none
 
 say() { echo "$*"; }
 die() { echo "ERROR: $*"; exit 1; }
@@ -283,6 +283,7 @@ update_lists() { # 1: 1 if our list must be in the new set
 # undo: only our list, rule, subscription line and the marker; other changes made meanwhile stay
 put_back() {
 	local cur
+	trap '' INT TERM HUP # putting the settings back is not interrupted
 	CHANGING=0
 	say "putting the previous settings back"
 	lock_engine "${LOCK_WAIT}" || say "WARNING: adblock-lean is still busy; restoring anyway"
@@ -305,19 +306,24 @@ put_back() {
 	if [ "${OLD_MARK}" = 1 ]; then cp -p "${LOCK}/mark" "${MARK}"; else rm -f "${MARK}"; fi
 	unlock_engine
 	# rebuild only if an update ran with the settings now taken back
-	[ "${UPDATED}" = 0 ] || update_lists 0 || say "WARNING: the list update failed too; check 'logread -e adblock-lean'"
+	[ "${UPDATED}" = 1 ] || return 0
+	trap interrupted INT TERM HUP
+	REBUILDING=1
+	update_lists 0 || say "WARNING: the list update failed too; check 'logread -e adblock-lean'"
+	REBUILDING=0
 }
 
 # stopped from outside (also by 'service adblock-lean stop'): settings back, nothing downloaded
 interrupted() {
 	trap '' INT TERM HUP
 	say "interrupted"
+	local ran="${REBUILDING}"
 	if [ "${CHANGING}" = 1 ]; then
-		local ran="${UPDATED}"
+		ran="${UPDATED}"
 		LOCK_WAIT=2 UPDATED=0
 		put_back
-		[ "${ran}" = 0 ] || say "WARNING: the blocklist was not rebuilt: it may differ from the settings until the next update ('Update lists now')"
 	fi
+	[ "${ran}" = 0 ] || say "WARNING: the blocklist was not rebuilt: it may differ from the settings until the next update ('Update lists now')"
 	exit 1
 }
 
