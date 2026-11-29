@@ -34,6 +34,7 @@ var PRESETS = [
 		[ _('HaGeZi Threat Intelligence (full, ~1.1M domains, ~110 MB RAM)'), 'raw', 'hagezi:tif' ],
 		[ _('HaGeZi Fake (scams, fake shops)'), 'raw', 'hagezi:fake' ],
 		[ _('HaGeZi Encrypted DNS/VPN/Proxy bypass'), 'raw', 'hagezi:doh-vpn-proxy-bypass' ],
+		[ _('HaGeZi Encrypted DNS bypass (DoH/DoT servers only)'), 'raw', 'hagezi:doh' ],
 		[ _('HaGeZi Gambling'), 'raw', 'hagezi:gambling' ],
 		[ _('HaGeZi High-Entropy NRDs, 7 days (~560k domains, yokoffing pick)'), 'adguard', 'https://raw.githubusercontent.com/hagezi/nrd/main/adblock/dga7.txt' ],
 		[ _("Dandelion Sprout's Anti-Malware List (yokoffing pick)"), 'adguard', 'https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareAdGuardHome.txt' ]

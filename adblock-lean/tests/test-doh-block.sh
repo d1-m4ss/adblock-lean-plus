@@ -341,4 +341,8 @@ reset; run on; DOH_UPSTREAM_CHECK=false; export DOH_UPSTREAM_CHECK; DOH_DNS_CHEC
 run off; check "off while the internet is down" "${rc}" 0
 DOH_DNS_CHECK=true DOH_UPSTREAM_CHECK=true; unset DOH_LOCAL_CHECK
 
+# the Lists page shows the list the switch adds under a name, like the other ready-made lists
+NAMES="${B}/../luci-app/luci-app-adblock-lean/htdocs/luci-static/resources/view/adblock-lean/names.js"
+check "web: the list added by the switch has a name" "$(grep -c "^[[:space:]]*\[ _('[^']*DoH[^']*'), 'raw', 'hagezi:doh' \]" "${NAMES}")" 1
+
 if [ "${fails}" = 0 ]; then echo "PASS ${n}/${n}"; else echo "FAIL ${fails}/${n}"; exit 1; fi
