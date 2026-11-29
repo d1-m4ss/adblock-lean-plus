@@ -17,6 +17,9 @@ SUPERSET=hagezi:doh-vpn-proxy-bypass
 SEC=firewall.abl_doh_block
 RULE_NAME=Adblock-lean-plus-Block-DoT-DoQ
 
+# state of this run, for put_back
+CHANGING=0 UPDATED=0 LOCK_WAIT=60 NEW_LISTS='' LIST_CHANGE=none
+
 say() { echo "$*"; }
 die() { echo "ERROR: $*"; exit 1; }
 u() { ${UCI} "$@"; }
@@ -175,6 +178,7 @@ busy() {
 # adblock-lean's own lock: while we hold it, no update (cron) can start and read half-changed settings
 lock_engine() { # 1: how many times to wait 2 s for a running update
 	local i=0
+	[ "$(cat "${PID_DIR}/adblock-lean.pid" 2>/dev/null)" != "$$" ] || return 0 # held already
 	mkdir -p "${PID_DIR}" || return 1
 	while :; do
 		if ( set -C; echo $$ > "${PID_DIR}/adblock-lean.pid" ) 2>/dev/null; then
@@ -234,6 +238,13 @@ run_good() {
 		END { exit !(run && (want != 1 || got)) }' "${CFG_DIR}/list-status" 2>/dev/null
 }
 
+# lists the run started at $1 could not download: adblock-lean installs the set without them and calls it a success
+warn_failed() {
+	local f
+	f="$(awk -v t="$1" '$1 == "list" && $2 == "fail" && $3 >= t { printf "%s ", $7 }' "${CFG_DIR}/list-status" 2>/dev/null)"
+	[ -z "${f}" ] || say "WARNING: not downloaded, missing from the blocklist until the next successful update: ${f}"
+}
+
 update_lists() { # 1: 1 if our list must be in the new set
 	local try=0 i t0
 	${ACTIVE_CHECK} || [ "${WAS_ACTIVE}" = 1 ] || { say "adblock-lean is not filtering now: the lists take effect at its next start"; return 0; }
@@ -242,7 +253,9 @@ update_lists() { # 1: 1 if our list must be in the new set
 		# the nightly update may have started meanwhile
 		i=0; while busy && [ "${i}" -lt 60 ]; do sleep 2; i=$((i+1)); done
 		t0="$(date +%s)"
+		UPDATED=1
 		if "${SERVICE}" start >/dev/null 2>&1; then
+			warn_failed "${t0}"
 			run_good "${t0}" "$1" && return 0
 			say "the update did not install a new blocklist with the intended lists"
 			return 1
@@ -253,17 +266,39 @@ update_lists() { # 1: 1 if our list must be in the new set
 	return 1
 }
 
-# undo: only the list line, our rule, our subscription line and the marker; other changes made meanwhile stay
+# undo: only our list, rule, subscription line and the marker; other changes made meanwhile stay
 put_back() {
+	local cur
+	CHANGING=0
 	say "putting the previous settings back"
-	lock_engine 60 || say "WARNING: adblock-lean is still busy; restoring anyway"
-	[ "$(lists)" = "${OLD_LISTS}" ] || set_lists "${OLD_LISTS}" || say "WARNING: could not restore ${CFG}"
-	[ "${SUBS_CHANGED}" = 0 ] || cp "${LOCK}/subs" "${SUBS}"
+	lock_engine "${LOCK_WAIT}" || say "WARNING: adblock-lean is still busy; restoring anyway"
+	cur="$(lists)"
+	if [ "${cur}" != "${OLD_LISTS}" ]; then
+		if [ "${cur}" = "${NEW_LISTS}" ]; then cur="${OLD_LISTS}"
+		elif [ "${LIST_CHANGE}" = added ]; then cur="$(lists_without)"
+		elif [ "${LIST_CHANGE}" = removed ]; then cur="$(lists_with)"
+		fi
+		set_lists "${cur}" || say "WARNING: could not restore ${CFG}"
+	fi
+	if [ "${SUBS_CHANGED}" = 1 ]; then
+		if cmp -s "${SUBS}" "${LOCK}/subs.new"; then cp "${LOCK}/subs" "${SUBS}"
+		else awk -v s="${LIST}" '$2 == "raw" && $3 == s && NF == 3' "${LOCK}/subs" >> "${SUBS}"
+		fi
+	fi
 	if [ "${HAD_RULE}" = 0 ] && rule_exists; then del_rule; ${FW_RELOAD} >/dev/null 2>&1; fi
 	if [ "${HAD_RULE}" = 1 ] && ! rule_exists; then add_rule; ${FW_RELOAD} >/dev/null 2>&1; fi
 	if [ "${OLD_MARK}" = 1 ]; then cp -p "${LOCK}/mark" "${MARK}"; else rm -f "${MARK}"; fi
 	unlock_engine
-	update_lists 0 || say "WARNING: the list update failed too; check 'logread -e adblock-lean'"
+	# rebuild only if an update ran with the settings now taken back
+	[ "${UPDATED}" = 0 ] || update_lists 0 || say "WARNING: the list update failed too; check 'logread -e adblock-lean'"
+}
+
+# stopped from outside (also by 'service adblock-lean stop'): settings back, nothing downloaded
+interrupted() {
+	trap '' INT TERM HUP
+	say "interrupted"
+	if [ "${CHANGING}" = 1 ]; then LOCK_WAIT=2 UPDATED=0; put_back; fi
+	exit 1
 }
 
 rule_state() { # present|absent|any
@@ -275,6 +310,8 @@ rule_state() { # present|absent|any
 
 # right after our edit, before anything else runs: nothing but the intended change happened
 verify_edit() { # 1: expected raw_block_lists, 2: present|absent|any (our rule)
+	[ "$(cat "${PID_DIR}/adblock-lean.pid" 2>/dev/null)" = "$$" ] ||
+		{ say "check failed: adblock-lean's lock was taken away while the settings changed"; return 1; }
 	[ "$(lists)" = "$1" ] || { say "check failed: the list line is not as intended"; return 1; }
 	[ "$(grep -v '^[[:space:]]*raw_block_lists=' "${CFG}")" = "${OLD_CFG_REST}" ] ||
 		{ say "check failed: other lines of ${CFG} changed"; return 1; }
@@ -306,6 +343,8 @@ switch_on() {
 	remember
 	new="${OLD_LISTS}"; [ "${list}" = added ] && new="$(lists_with)"
 	[ "${rule}" = added ] && expect=present
+	NEW_LISTS="${new}"; [ "${list}" = added ] && LIST_CHANGE=added
+	CHANGING=1
 	# noted first, so that 'off' can undo an interrupted run
 	printf 'list=%s\nrule=%s\nsubs_had=%s\n' "${list}" "${rule}" "${had}" > "${MARK}" || die "can not write ${MARK}; nothing changed"
 	if [ "${list}" = added ]; then set_lists "${new}" || { put_back; die "could not write ${CFG}"; }; say "added the list ${LIST}"
@@ -317,6 +356,7 @@ switch_on() {
 	unlock_engine
 	[ "${list}" != added ] || update_lists 1 || { put_back; die "the list update failed; nothing is switched on"; }
 	verify_after "${new}" "${expect}" || { put_back; die "nothing is switched on"; }
+	CHANGING=0
 	say "switched on"
 }
 
@@ -331,6 +371,8 @@ switch_off() {
 		if rule_is_ours; then del=1 expect=absent
 		else say "the firewall rule '${SEC#firewall.}' was changed after it was added: kept, remove it yourself if you want"; fi
 	fi
+	NEW_LISTS="${new}"; [ "${new}" = "${OLD_LISTS}" ] || LIST_CHANGE=removed
+	CHANGING=1
 	if [ "$(mark_get list)" = added ] && [ "$(mark_get subs_had)" = 0 ] && [ -f "${SUBS}" ]; then
 		cp -p "${SUBS}" "${LOCK}/subs" && cp -p "${SUBS}" "${LOCK}/subs.new" || die "can not back up ${SUBS}; nothing changed"
 		SUBS_CHANGED=1
@@ -346,6 +388,7 @@ switch_off() {
 	# a failed download must not keep the user locked in: the settings stay off, the old set is replaced later
 	[ "${new}" = "${OLD_LISTS}" ] || update_lists 0 || stale=1
 	verify_after "${new}" "${expect}" || { put_back; die "still switched on"; }
+	CHANGING=0
 	say "switched off"
 	[ "${stale}" = 0 ] || say "WARNING: the blocklist could not be rebuilt now, so the names from ${LIST} stay blocked until the next successful update ('Update lists now')"
 }
@@ -364,7 +407,7 @@ case "$1" in
 			rm -rf "${LOCK}"; mkdir "${LOCK}" || die "can not create ${LOCK}"
 		}
 		trap 'unlock_engine; rm -rf "${LOCK:?}"' EXIT
-		trap 'exit 1' INT TERM
+		trap interrupted INT TERM HUP
 		echo $$ > "${LOCK}/pid"
 		# a stopped list update must not leave adblock-lean looking inactive for the one that restores
 		WAS_ACTIVE=0; ${ACTIVE_CHECK} && WAS_ACTIVE=1

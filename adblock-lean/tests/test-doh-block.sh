@@ -24,12 +24,15 @@ cat > "${T}/service" <<-EOF
 	echo "\$1" >> "${T}/service.calls"
 	[ ! -f "${T}/pid/adblock-lean.pid" ] || echo "locked-at-start" >> "${T}/lock.log"
 	[ ! -f "${T}/service.rewrite" ] || { rm -f "${T}/service.rewrite"; echo '# rewritten by adblock-lean' >> "${T}/cfg/blockset-01.conf"; }
+	[ ! -f "${T}/service.useradds" ] || { rm -f "${T}/service.useradds"; sed -i 's/^\\(raw_block_lists="[^"]*\\)"/\\1 hagezi:fake"/' "${T}/cfg/blockset-01.conf"; }
+	[ ! -f "${T}/service.kill" ] || { rm -f "${T}/service.kill"; kill -TERM \$PPID; exit 0; }
 	[ ! -f "${T}/service.fail" ] || { rm -f "${T}/service.fail"; exit 1; }
 	# what a real run records in list-status; one run can be told to restore the old set or to skip our list
 	now=\$(date +%s) good=1 state=ok
 	[ ! -f "${T}/service.restored" ] || { rm -f "${T}/service.restored"; good=0; }
 	[ ! -f "${T}/service.skipped" ] || { rm -f "${T}/service.skipped"; state=fail; }
 	printf 'run %s %s\nlist %s %s %s 100 - hagezi:doh\n' "\$now" "\$good" "\$state" "\$now" "\$now" > "${T}/cfg/list-status"
+	[ ! -f "${T}/service.otherfail" ] || { rm -f "${T}/service.otherfail"; echo "list fail \$now 0 0 net hagezi:pro" >> "${T}/cfg/list-status"; }
 EOF
 chmod 755 "${T}/service"
 
@@ -39,7 +42,7 @@ CFG="${T}/cfg/blockset-01.conf" SUBS="${T}/cfg/luci-subscriptions" MARK="${T}/cf
 U() { ${DOH_UCI} "$@"; }
 
 reset() { # 1: value of raw_block_lists
-	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log"
+	rm -rf "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid" "${T}/service.calls" "${T}/service.fail" "${T}/service.restored" "${T}/service.skipped" "${T}/service.rewrite" "${T}/lock.log" "${T}/service.kill" "${T}/service.useradds" "${T}/service.otherfail"
 	mkdir -p "${T}/cfg" "${T}/uci" "${T}/save" "${T}/pid"
 	printf '# comment\nwhitelist_mode="0"\nraw_block_lists="%s"\nraw_allow_lists=""\nadguard_block_lists="%s"\nhosts_block_lists=""\n' "${1-hagezi:pro hagezi:tif}" "${2-}" > "${CFG}"
 	cat > "${T}/uci/firewall" <<-EOF
@@ -232,6 +235,42 @@ done
 for src in https://lists.invalid/doh.txt "${H}/ips/doh.txt" "${H}/wildcard/pro-onlydomains.txt"; do
 	reset "${src}"; run on; check "another list (${src##*/}): ours is added" "$(lists)" "${src} hagezi:doh"
 done
+
+# a check fails while the settings are still being changed: put back at once, no list download for it
+for dir in on off; do
+	reset; [ "${dir}" = off ] && run on; before="$(snap)"; ran="$(calls)"; t0=$(date +%s)
+	DOH_FW_CHECK=false; run "${dir}"; DOH_FW_CHECK=true
+	check "early failure (${dir}): reported" "$([ "${rc}" != 0 ] && echo failed)" failed
+	check "early failure (${dir}): put back" "$(snap)" "${before}"
+	check "early failure (${dir}): at once" "$([ $(( $(date +%s) - t0 )) -lt 10 ] && echo yes)" yes
+	check "early failure (${dir}): no false busy warning" "$(printf '%s' "${out}" | grep -c 'still busy')" 0
+	check "early failure (${dir}): no list update" "$(calls)" "${ran}"
+done
+
+# stopped in the middle (TERM): the settings are put back, nothing is downloaded again
+reset; before="$(snap)"; : > "${T}/service.kill"; run on
+check "TERM during on: not reported as success" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "TERM during on: put back" "$(snap)" "${before}"
+check "TERM during on: no further update" "$(calls)" "start "
+reset; run on; after="$(snap)"; : > "${T}/service.kill"; run off
+check "TERM during off: still on, as before" "$(snap)" "${after}"
+
+# somebody takes adblock-lean's lock away while the settings change
+reset; before="$(snap)"
+printf '#!/bin/sh\nrm -f "%s"\n' "${T}/pid/adblock-lean.pid" > "${T}/fwsteal"; chmod 755 "${T}/fwsteal"
+DOH_FW_RELOAD="${T}/fwsteal"; run on; DOH_FW_RELOAD=true
+check "lock lost: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "lock lost: put back" "$(snap)" "${before}"
+
+# putting back removes our list only: a list added meanwhile stays
+reset; : > "${T}/service.useradds"; : > "${T}/service.fail"; run on
+check "put back keeps a list added meanwhile" "$(lists)" "hagezi:pro hagezi:tif hagezi:fake"
+
+# another list failed to download: switched on, but the user is told which list is missing
+reset; : > "${T}/service.otherfail"; run on
+check "another list failed: still switched on" "${rc}" 0
+has "another list failed: named in a warning" "${out}" "WARNING: not downloaded"
+has "another list failed: its name" "${out}" "hagezi:pro"
 
 # a user rule that is disabled or covers one address family only does not count as blocking
 for opt in "enabled=false" "enabled=off" "enabled=no" "family=ipv6" "device=eth0"; do

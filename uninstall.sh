@@ -241,14 +241,18 @@ fi
 
 if [ "$blocker" = 1 ]; then
 	step "Blocker"
-	# the DoH/DoT blocking switch, if it was used: remove the firewall rule and list it added (no list update here)
+	# the DoH/DoT blocking switch, if it was used: remove the firewall rule and list it added (no list update here).
+	# If that fails, the blocker stays installed: without its script nothing would know the rule is ours.
+	doh_ok=1
 	if [ -f "$CFG/doh-block" ] && [ -f /usr/lib/adblock-lean/abl-doh-block.sh ]; then
-		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off >/dev/null 2>&1 ||
-			{ say "  WARNING: could not remove the DoH/DoT blocking rule (firewall.abl_doh_block)"; failed="$failed doh-block"; }
+		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off 2>&1 | grep -E "ERROR|WARNING|changed" | sed 's/^/  /'
+		[ ! -f "$CFG/doh-block" ] || doh_ok=0
 	fi
 	# adblock-lean's own uninstall: stops filtering, removes scripts, boot and cron entries and addnmounts.
 	# It always keeps the settings here: they (and the DoH marker among them) go at the end, once all else worked.
-	if [ -x "$SVC" ]; then
+	if [ "$doh_ok" = 0 ]; then
+		say "  WARNING: could not remove the DoH/DoT blocking rule (firewall.abl_doh_block): the blocker is left installed"
+	elif [ -x "$SVC" ]; then
 		DO_DIALOGS=0 luci_uninstall_rm_config=n "$SVC" uninstall </dev/null >/dev/null 2>&1
 	else
 		rm -rf /usr/lib/adblock-lean	# left over from an interrupted removal
