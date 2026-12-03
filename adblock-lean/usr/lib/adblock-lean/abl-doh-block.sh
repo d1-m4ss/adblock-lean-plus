@@ -150,6 +150,17 @@ user_rule() ( set -f
 
 mark_get() { sed -n "s/^$1=//p" "${MARK}" 2>/dev/null; }
 
+# did the last update, run after 'on', load our list? Not if the download failed (adblock-lean installs the set
+# without it) or if the run kept the old set
+list_loaded() {
+	local since
+	since="$(date -r "${MARK}" +%s 2>/dev/null)" || return 1
+	awk -v l="${LIST}" -v s="${since}" '
+		$1 == "run" { good = ($3 == 1) }
+		$1 == "list" && $7 == l { ok = ($2 == "ok" && $3 >= s) }
+		END { exit !(ok && good) }' "${CFG_DIR}/list-status" 2>/dev/null
+}
+
 show_status() {
 	local state=off list=none rule=none
 	if [ -f "${MARK}" ]; then
@@ -169,6 +180,7 @@ show_status() {
 	say "state=${state}"
 	say "list=${list}"
 	say "rule=${rule}"
+	[ "${list}" != added ] || say "list_loaded=$(list_loaded && echo yes || echo no)"
 }
 
 busy() {
@@ -252,6 +264,8 @@ warn_failed() {
 	[ -z "${f}" ] || say "WARNING: not downloaded, missing from the blocklist until the next successful update: ${f}"
 }
 
+# returns 0: done (or adblock-lean is not filtering: no update), 1: adblock-lean failed or stopped, 2: it ran but did
+# not install a new set with our list (download failed): the set it filters with stays as it was
 update_lists() { # 1: 1 if our list must be in the new set
 	local try=0 i t0
 	${ACTIVE_CHECK} || [ "${WAS_ACTIVE}" = 1 ] || { say "adblock-lean is not filtering now: the lists take effect at its next start"; return 0; }
@@ -265,7 +279,7 @@ update_lists() { # 1: 1 if our list must be in the new set
 			warn_failed "${t0}"
 			run_good "${t0}" "$1" && return 0
 			say "the update did not install a new blocklist with the intended lists"
-			return 1
+			return 2
 		fi
 		if ! busy; then
 			# stopped meanwhile (or left without a blocklist): do not start it again behind the user's back
@@ -354,7 +368,7 @@ verify_after() { # as verify_edit
 }
 
 switch_on() {
-	local list=yours rule=yours had=0 new expect=any
+	local list=yours rule=yours had=0 new expect=any ul=0
 	[ ! -f "${MARK}" ] || { say "already switched on"; show_status; return 0; }
 	precheck
 	has_lan_zone || die "no firewall zone 'lan'; nothing changed"
@@ -380,10 +394,15 @@ switch_on() {
 	else say "port 853 is already blocked by your own firewall rule: none added"; fi
 	verify_edit "${new}" "${expect}" || { put_back; die "nothing is switched on"; }
 	unlock_engine
-	[ "${list}" != added ] || update_lists 1 || { put_back; die "the list update failed; nothing is switched on"; }
+	if [ "${list}" = added ]; then
+		update_lists 1; ul=$?
+		[ "${ul}" != 1 ] || { put_back; die "the list update failed; nothing is switched on"; }
+	fi
 	verify_after "${new}" "${expect}" || { put_back; die "nothing is switched on"; }
 	CHANGING=0
 	say "switched on"
+	# the list could not be downloaded: kept in the settings, adblock-lean takes it in at its next good update
+	[ "${ul}" != 2 ] || say "WARNING: the list ${LIST} is not in the blocklist yet (download failed): port 853 is blocked, the names of DoH servers are not until the next successful update ('Update lists now')"
 }
 
 switch_off() {

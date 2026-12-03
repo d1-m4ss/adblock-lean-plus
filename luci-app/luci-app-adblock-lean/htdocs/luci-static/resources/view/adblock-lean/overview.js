@@ -142,6 +142,8 @@ return view.extend({
 			E('label', { 'style': 'display:flex;gap:.6em;align-items:center' }, [ box,
 				E('strong', {}, d.running ? _('Working…') : on ? _('ON') : _('OFF')),
 				d.state === 'partial' ? E('em', { 'style': 'color:#c62828' }, _('incomplete: switch off and on again')) : '' ]),
+			on && d.list_loaded === 'no' && !d.running ? E('div', { 'class': 'alert-message warning', 'style': 'margin-top:.5em' },
+				_('The last list update did not load hagezi:doh (download failed, or the update kept the old blocklist). Port 853 is blocked; the names of DoH servers are blocked after the next successful update (Update lists now).')) : '',
 			E('table', { 'class': 'table', 'style': 'margin-top:.5em' }, [
 				row(_('List of DoH/DoT servers (hagezi:doh)'), words[d.list] || d.list || '-'),
 				row(_('Firewall: reject port 853 (DoT, DoQ) from lan'), words[d.rule] || d.rule || '-')

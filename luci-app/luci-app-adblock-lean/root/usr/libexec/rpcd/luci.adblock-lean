@@ -359,6 +359,7 @@ m_get_doh_block() {
 		json_add_string state "$(printf '%s\n' "$out" | sed -n 's/^state=//p')"
 		json_add_string list "$(printf '%s\n' "$out" | sed -n 's/^list=//p')"
 		json_add_string rule "$(printf '%s\n' "$out" | sed -n 's/^rule=//p')"
+		json_add_string list_loaded "$(printf '%s\n' "$out" | sed -n 's/^list_loaded=//p')"
 	else
 		json_add_boolean available 0
 	fi
