@@ -177,7 +177,9 @@ return view.extend({
 			row(_('Automatic update'), this.renderSchedule(st)),
 			row(_('Start at boot'), st.enabled ? (st.early_boot ? _('Yes, filtering from the dnsmasq start') : _('Yes')) : _('No')),
 			row(_('dnsmasq'), st.dnsmasq_running ? _('running') : E('strong', { 'style': 'color:#c62828' }, _('not running'))),
-			row(_('adblock-lean-plus version'), (st.version || '?') + (st.blockset ? ' (blockset ' + st.blockset + ')' : ''))
+			row(_('adblock-lean-plus version'), st.version || '?'),
+			// the blockset id matters only to someone who set up more than one
+			st.blockset && st.blockset !== '01' ? row(_('Blockset'), st.blockset) : ''
 		];
 		return E('table', { 'class': 'table' }, rows);
 	},

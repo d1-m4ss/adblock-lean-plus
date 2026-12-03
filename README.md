@@ -471,6 +471,9 @@ browsers fall back to the router.
   GitHub Actions runs it in OpenWrt 25.12 and 24.10 containers.
 - `docs/how-it-works.gif` is made from `docs/how-it-works.svg` (CSS animation, 16 s): one screenshot every 0.1 s in a
   browser, joined with ImageMagick (`magick -delay 10 -loop 0 f-*.png -layers Optimize how-it-works.gif`).
+- Versions are release dates, `YYYY.MM.DD` (a second release on one day: `.2`), shown on the Overview page and by
+  `service adblock-lean version`. `sh tools/release.sh` sets today's date, commits and tags `v<version>`; publish with
+  `git push origin main v<version>`.
 - adblock-lean's own `update` command is disabled in this fork: it would replace the fork with the upstream version.
 - The `luci-app/` subtree's upstream package feed and `.apk` are not used: that build is for adblock-lean 0.8.x.
 
