@@ -412,8 +412,8 @@ domain check takes a plain domain name.
 ### Blocking encrypted DNS bypass (switch)
 
 Optional and **off by default**: neither the installer nor an update turns it on. Use it if devices in your network
-go around the filter with their own encrypted DNS (browsers with "secure DNS", Android's "Private DNS" set to a provider). Switch it
-in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on the router with
+go around the filter with their own encrypted DNS, e.g. browsers with "secure DNS" (most then fall back to the
+router). Switch it in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on the router with
 `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
 
 [![The switch on the Overview page](docs/screenshots/doh-switch.png)](docs/screenshots/doh-switch.png)
@@ -428,10 +428,10 @@ in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*,
   change it checks that nothing else changed and that the router resolves names, otherwise it puts everything back.
 - Cost: about 3,600 domains in the blocklist (`hagezi:doh` lists DoH/DoT servers only) and one firewall rule.
 - Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server.
-- VPN connections keep working: apart from the Private Relay and WARP hosts above, `hagezi:doh` has the public DNS
-  servers of some VPN providers (Surfshark, NordVPN, Mullvad), not the VPN services themselves; Tailscale is not in it.
-  Only those providers' encrypted DNS used outside the tunnel is blocked. HaGeZi's full "Encrypted DNS/VPN/Proxy
-  bypass" list blocks the VPN services too.
+- VPN apps such as Tailscale, Surfshark or NordVPN keep working: `hagezi:doh` has only the public DNS servers of some
+  VPN providers (Surfshark, NordVPN, Mullvad), so just their encrypted DNS used outside the tunnel is blocked. A few
+  small self-hosted VPNs that serve DoH under the same name are in it too. HaGeZi's full "Encrypted DNS/VPN/Proxy
+  bypass" list blocks the VPN services themselves.
 - Not covered: DoH to a server reached by IP address; zones other than `lan`.
 - To see whether anything hits the rule: `nft list ruleset | grep Block-DoT` (packet counters since the last firewall
   reload).
