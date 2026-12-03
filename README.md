@@ -428,8 +428,9 @@ in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*,
   change it checks that nothing else changed and that the router resolves names, otherwise it puts everything back.
 - Cost: about 3,600 domains in the blocklist (`hagezi:doh` lists DoH/DoT servers only) and one firewall rule.
 - Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server.
-- VPNs are not touched: `hagezi:doh` has no VPN or proxy services, unlike HaGeZi's full "Encrypted DNS/VPN/Proxy
-  bypass" list, which also blocks e.g. Tailscale and commercial VPN apps.
+- Other VPNs are not touched: apart from the Private Relay and WARP hosts above, `hagezi:doh` lists DNS servers
+  (a VPN provider's own DNS server and a few hosts named like VPNs among them), not the services of VPN apps such as
+  Tailscale, Surfshark or NordVPN. HaGeZi's full "Encrypted DNS/VPN/Proxy bypass" list does block those.
 - Not covered: DoH to a server reached by IP address; zones other than `lan`.
 - To see whether anything hits the rule: `nft list ruleset | grep Block-DoT` (packet counters since the last firewall
   reload).
