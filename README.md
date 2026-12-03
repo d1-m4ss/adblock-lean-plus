@@ -24,6 +24,7 @@ missing pieces together:
 | ⏱️ A window without filtering after every reboot | optional early boot filter: the saved blocklist is loaded before dnsmasq starts |
 | 🖱️ The existing LuCI app was written for adblock-lean 0.8.1 | reworked pages: subscriptions you can switch off, AdGuard's list catalog, status, which list failed to download, router resources, backup |
 | 🔐 Encrypted DNS set up by hand | the installer adds three DoH proxies, switches dnsmasq to them and rolls back if DNS stops working |
+| 🚪 Devices that skip the filter with their own encrypted DNS | an optional switch, off by default: blocks public DoH/DoT servers by name and port 853, and takes back exactly what it added ([details](#blocking-encrypted-dns-bypass-switch)) |
 | 📦 Several projects to install and wire together | one installer that looks at your router, asks, shows the plan and then installs |
 | ⬆️ `sysupgrade` forgets the setup | scripts, settings, web pages and a blocklist kept on flash are kept while "start at boot" is on (untested on a real upgrade, see [Requirements](#-requirements)) |
 
@@ -90,8 +91,9 @@ CPU was no argument against AdGuard Home in our runs (13.9 s, measured at anothe
 | **Subscriptions** | **AdGuard Home's list catalog** |
 | [![Subscriptions](docs/screenshots/subscriptions.png)](docs/screenshots/subscriptions.png) | [![Catalog](docs/screenshots/adguard-catalog.png)](docs/screenshots/adguard-catalog.png) |
 
-Rendered from this repository's view files with data captured on 2026-11-27 from a router running it (LuCI default
-theme). The "Last update" column on the subscriptions page shows how each list's last download went ([List status](#list-status)).
+Rendered from this repository's view files with data captured from a router running it (LuCI default theme): the
+status page on 2026-12-03, with the [encrypted DNS switch](#blocking-encrypted-dns-bypass-switch) on, the others on
+2026-11-27. The "Last update" column on the subscriptions page shows how each list's last download went ([List status](#list-status)).
 
 ## ✅ Requirements
 
@@ -409,8 +411,12 @@ domain check takes a plain domain name.
 
 ### Blocking encrypted DNS bypass (switch)
 
-*Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on the router
-`sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`. Off by default.
+Optional and **off by default**: neither the installer nor an update turns it on. Use it if devices in your network
+go around the filter with their own encrypted DNS (browsers with "secure DNS", Android's automatic "Private DNS"). Switch it
+in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on the router with
+`sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
+
+[![The switch on the Overview page](docs/screenshots/doh-switch.png)](docs/screenshots/doh-switch.png)
 
 - **On** adds the list `hagezi:doh` and the firewall rule `firewall.abl_doh_block` (reject tcp/udp 853 forwarded from
   `lan`), then updates the lists. A list or an equivalent rule that you already have is noted as yours.
@@ -420,8 +426,13 @@ domain check takes a plain domain name.
   block list setting).
 - Before changing anything it refuses if the firewall config has unapplied changes or adblock-lean is busy; after the
   change it checks that nothing else changed and that the router resolves names, otherwise it puts everything back.
+- Cost: about 3,600 domains in the blocklist (`hagezi:doh` lists DoH/DoT servers only) and one firewall rule.
 - Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server.
+- VPNs are not touched: `hagezi:doh` has no VPN or proxy services, unlike HaGeZi's full "Encrypted DNS/VPN/Proxy
+  bypass" list, which also blocks e.g. Tailscale and commercial VPN apps.
 - Not covered: DoH to a server reached by IP address; zones other than `lan`.
+- To see whether anything hits the rule: `nft list ruleset | grep Block-DoT` (packet counters since the last firewall
+  reload).
 
 ### Firewall (optional)
 
@@ -439,8 +450,9 @@ uci set firewall.dns_redirect.target='DNAT'
 uci commit firewall && /etc/init.d/firewall reload
 ```
 
-Encrypted DNS inside apps and browsers (DoH/DoT) can not be redirected; the HaGeZi "Encrypted DNS/VPN/Proxy bypass"
-preset blocks the names of public DoH servers, so most browsers fall back to the router.
+Encrypted DNS inside apps and browsers (DoH/DoT) can not be redirected; the
+[switch above](#blocking-encrypted-dns-bypass-switch) blocks the names of public DoH servers and port 853, so most
+browsers fall back to the router.
 
 ## 🛠️ For maintainers
 
