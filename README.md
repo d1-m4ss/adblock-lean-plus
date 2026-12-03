@@ -413,8 +413,8 @@ domain check takes a plain domain name.
 
 Optional and **off by default**: neither the installer nor an update turns it on. Use it if devices in your network
 go around the filter with their own encrypted DNS, e.g. browsers with "secure DNS" (in their default mode they then
-fall back to the router). Switch it in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on the router with
-`sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
+fall back to the router). Switch it in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on
+the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
 
 [![The switch on the Overview page](docs/screenshots/doh-switch.png)](docs/screenshots/doh-switch.png)
 
@@ -427,9 +427,9 @@ fall back to the router). Switch it in *Services → Adblock-lean-plus → Overv
 - Before changing anything it refuses if the firewall config has unapplied changes or adblock-lean is busy; after the
   change it checks that nothing else changed and that the router resolves names, otherwise it puts everything back.
 - Cost: about 3,600 domains in the blocklist (`hagezi:doh` lists DoH/DoT servers only) and one firewall rule.
-- Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server, browsers set
-  to one fixed DoH provider (e.g. Chrome "With: Cloudflare", Firefox "Max Protection"): they get no answers until set
-  back to the default.
+- Stops working: iCloud Private Relay, Cloudflare WARP registration, devices set to a fixed DoT server, Chrome set to
+  one DoH provider (no answers until set back to automatic). Firefox on "Max Protection" shows a warning page for
+  each site, with a button to use the router's DNS for it.
 - VPN apps such as Tailscale, Surfshark or NordVPN keep working: `hagezi:doh` has only the public DNS servers of some
   VPN providers (Surfshark, NordVPN, Mullvad), so just their encrypted DNS used outside the tunnel is blocked. A few
   small self-hosted VPNs that serve DoH under the same name are in it too. HaGeZi's full "Encrypted DNS/VPN/Proxy
