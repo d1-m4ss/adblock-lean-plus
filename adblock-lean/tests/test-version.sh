@@ -48,5 +48,29 @@ RELEASE_ROOT="${T}" RELEASE_NO_GIT=1 sh "${R}/tools/release.sh" >/dev/null 2>&1;
 check "release: clock behind the last release refused" "$([ "${rc}" != 0 ] && echo refused)" refused
 check "release: clock behind: version kept" "$(webver "${T}/adblock-lean/adblock-lean")" 2099.01.01
 
+# with git (skipped where there is none, e.g. the OpenWrt container): tags, a hand-set version, an existing tag
+if command -v git >/dev/null 2>&1; then
+	G="${T}/git"; mkdir -p "${G}/adblock-lean" "${G}/tools"; cp "${R}/tools/release.sh" "${G}/tools/"
+	sed "s/^ABL_VERSION=.*/ABL_VERSION=${today}/" "${B}/adblock-lean" > "${G}/adblock-lean/adblock-lean"
+	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+	(cd "${G}" && git init -q && git checkout -q -b main 2>/dev/null; git add -A && git commit -qm init) >/dev/null 2>&1
+	head0="$(git -C "${G}" rev-parse HEAD)"
+	(cd "${G}" && sh tools/release.sh) >/dev/null 2>&1
+	check "git: a hand-set version is tagged as it is" "$(git -C "${G}" tag -l)" "v${today}"
+	check "git: no commit for it" "$(git -C "${G}" rev-parse HEAD)" "${head0}"
+	(cd "${G}" && sh tools/release.sh) >/dev/null 2>&1
+	check "git: next release today is .2, committed and tagged" \
+		"$(webver "${G}/adblock-lean/adblock-lean") $(git -C "${G}" tag -l "v${today}.2") $(git -C "${G}" log -1 --format=%s)" \
+		"${today}.2 v${today}.2 Release ${today}.2"
+	git -C "${G}" tag "v${today}.3"; head1="$(git -C "${G}" rev-parse HEAD)"
+	(cd "${G}" && sh tools/release.sh) >/dev/null 2>&1; rc=$?
+	check "git: an existing tag is refused before committing" "${rc} $(git -C "${G}" rev-parse HEAD)" "1 ${head1}"
+	echo x >> "${G}/adblock-lean/adblock-lean"
+	(cd "${G}" && sh tools/release.sh) >/dev/null 2>&1; rc=$?
+	check "git: uncommitted changes refused" "${rc}" 1
+else
+	echo "(no git here: git checks skipped)"
+fi
+
 [ "${fails}" = 0 ] && { echo "PASS ${n}/${n}"; exit 0; }
 echo "FAIL ${fails}/${n}"; exit 1

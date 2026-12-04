@@ -203,10 +203,12 @@ for how in skipped "skipped restored"; do
 	has "list not downloaded (${how}): the user is warned" "${out}" "WARNING: could not download the list hagezi:doh"
 	has "list not downloaded (${how}): told that port 853 is blocked" "${out}" "port 853 is blocked"
 	run status
+	# a set without the list was installed: no; the old set was kept: unknown (it may have the list from before)
+	exp=no; case "${how}" in *restored*) exp=unknown ;; esac
 	check "list not downloaded (${how}): status" "${out}" "state=on
 list=added
 rule=added
-list_loaded=no"
+list_loaded=${exp}"
 	# the next update that gets it: loaded
 	"${T}/service" start
 	run status; has "list not downloaded (${how}): loaded after a later update" "${out}" "list_loaded=yes"

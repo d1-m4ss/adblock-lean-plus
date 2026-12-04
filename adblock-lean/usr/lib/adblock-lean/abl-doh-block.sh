@@ -150,15 +150,15 @@ user_rule() ( set -f
 
 mark_get() { sed -n "s/^$1=//p" "${MARK}" 2>/dev/null; }
 
-# our list in the blocklist, from the last update since 'on': yes; no (its download failed); pending (no update
-# since 'on'); unknown (the update kept the previous set, which may or may not have it)
+# our list in the blocklist, from the last update since 'on': yes; no (its download failed and a set without it was
+# installed); pending (no update since 'on'); unknown (the update kept the previous set, which may or may not have it)
 list_loaded() {
 	local since
 	since="$(date -r "${MARK}" +%s 2>/dev/null)" || { echo pending; return; }
 	awk -v l="${LIST}" -v s="${since}" '
 		$1 == "run" { good = ($3 == 1) }
 		$1 == "list" && $7 == l && $3 >= s { st = $2 }
-		END { print (st == "" ? "pending" : st == "fail" ? "no" : good ? "yes" : "unknown") }' \
+		END { print (st == "" ? "pending" : !good ? "unknown" : st == "fail" ? "no" : "yes") }' \
 		"${CFG_DIR}/list-status" 2>/dev/null || echo pending
 }
 # did our list fail to download in the run started at $1?
