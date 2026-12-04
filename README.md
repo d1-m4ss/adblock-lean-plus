@@ -442,6 +442,31 @@ the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
 - To see whether anything hits the rule: `nft list ruleset | grep Block-DoT` (packet counters since the last firewall
   reload).
 
+### Statistics and query log
+
+Optional and **off by default**. *Services → Adblock-lean-plus → Statistics* (or on the router
+`sh /usr/lib/adblock-lean/abl-stats.sh on counts|log`, `off`, `status`):
+
+- **Counters and top lists:** queries per hour for the last 24 hours (allowed / blocked), how many came from the cache,
+  the most blocked names and the busiest devices (merged from hourly top lists: approximate), and how fast the
+  upstream DoH/DNS servers answer (dnsmasq's own per-server mean, asked for every hour and every 5 minutes while a
+  page of this app is open). The Overview shows one line of it.
+- **Query log** (the second setting): 50 queries per page, newest first, filter *blocked / allowed*, search by name,
+  device or address; device names come from the DHCP leases. It shows which device asked for which name: tell the
+  people using your network, or keep to counters.
+- Everything is in RAM (`/tmp/abl-stats`): at most 6 MB of query log on routers with 512 MB of RAM or more (2 MB
+  below; the oldest is dropped, so how many hours it covers depends on your traffic), and it starts anew after a reboot.
+  Only the setting is on flash. *Off* removes the data and turns dnsmasq's query log off.
+- How: dnsmasq logs every query (`log-queries=extra`) to `/var/run/dnsmasq/abl-q.log`, set in its conf-dir; every 10 s
+  a collector (service `adblock-lean-stats`, restarted by procd if it ends) renames the file, has dnsmasq open a new one
+  and counts the renamed one with BusyBox awk. Lines that are not about a query go back to the system log. If the log
+  ever grows past 4 MB (nothing is reading it), the collector turns logging off and the page says so.
+- Cost, measured on a GL-MT6000 (Filogic 830) at about 15,000 queries an hour, 8 hours: the collector 0.2 % of the
+  CPU (all four cores), dnsmasq 0.2 % more than without the log, about 8.5 MB of RAM for the data and +0.5 ms on the
+  median answer time from a Wi-Fi client (3.1 → 3.7 ms); no log lines lost. At boot the setting is in place before
+  dnsmasq starts, so there is no extra restart.
+- Several dnsmasq instances are not supported (the switch refuses).
+
 ### Firewall (optional)
 
 adblock-lean-plus needs no firewall changes: clients use the router as DNS (DHCP option 6) and dnsmasq filters.

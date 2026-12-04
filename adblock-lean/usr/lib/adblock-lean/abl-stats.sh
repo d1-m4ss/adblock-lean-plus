@@ -267,10 +267,12 @@ page() {
 #   upstream_hour <epoch> <ms>      the hourly mean of all servers
 touch_lat() { [ -d "${D}" ] && touch "${D}/want-lat"; }
 summary() {
-	local now since
+	local now since files
 	now=$(date +%s); since=$(( (now / 3600 - 23) * 3600 ))
 	{ cat "${D}/hours" "${D}/hour" 2>/dev/null; } | ${AWK} -v s="${since}" '$1 >= s && NF >= 5 { print "hour", $1, $2, $3, $4, $5 }'
-	${AWK} -v s="${since}" -v L="${LEASES}" '
+	# only files that exist: BusyBox awk stops at a missing one (tops appears after the first full hour)
+	files="$(ls "${D}/tops" "${D}/htop" 2>/dev/null)"
+	[ -z "${files}" ] || ${AWK} -v s="${since}" -v L="${LEASES}" '
 		BEGIN { while ((getline l < L) > 0) { split(l, a, " "); if (a[4] != "*") host[a[3]] = a[4] } }
 		FILENAME ~ /tops$/ && $1 >= s { if ($2 == "b") b[$4] += $3; else c[$4] += $3; next }
 		FILENAME ~ /htop$/ { split($0, a, "\t"); if (a[1] == "b") b[a[2]] += a[3]; else c[a[2]] += a[3] }
@@ -279,7 +281,7 @@ summary() {
 			for (n in b) print b[n], n | "sort -rn | head -n 10 | sed \"s/^/top_blocked /\""
 			close("sort -rn | head -n 10 | sed \"s/^/top_blocked /\"")
 			for (n in c) print c[n], n, (host[n] != "" ? host[n] : "-") | "sort -rn | head -n 5 | sed \"s/^/top_client /\""
-		}' "${D}/tops" "${D}/htop" 2>/dev/null
+		}' ${files}
 	[ -s "${D}/upstream" ] && ${AWK} -v now="${now}" '{ print "upstream", $2, $3, $4, $5; t = $1 } END { print "upstream_age", now - t }' "${D}/upstream"
 	${AWK} -v s="${since}" '$1 >= s && $4 > 0 { h = int($1 / 3600) * 3600; sum[h] += $3; k[h]++ }
 		END { for (h in sum) print h, int(sum[h] / k[h] + .5) }' "${D}/upstream.hist" 2>/dev/null | sort -n | sed 's/^/upstream_hour /'

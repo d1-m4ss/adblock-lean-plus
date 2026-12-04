@@ -197,6 +197,9 @@ check "summary: top clients with names" "$(echo "${out}" | grep '^top_client' | 
 check "summary: upstream now" "$(echo "${out}" | grep '^upstream ')" "upstream 127.0.0.1#5053 20 10 0"
 check "summary: upstream age" "$(echo "${out}" | sed -n 's/^upstream_age //p' | busybox awk '{ print ($1 >= 0 && $1 <= 2) ? "ok" : $1 }')" ok
 check "summary: hourly answer time (servers that were asked)" "$(echo "${out}" | grep '^upstream_hour')" "upstream_hour ${h} 25"
+mv "${T}/d/tops" "${T}/d/tops.x"
+check "summary: no finished hour yet (no tops file): this hour's top" "$(st summary | grep '^top_blocked' | tr '\n' '|')" "top_blocked 7 ads.b|"
+mv "${T}/d/tops.x" "${T}/d/tops"
 check "summary: asks the collector for answer times" "$([ -e "${T}/d/want-lat" ] && echo yes)" yes
 
 ## the LuCI backend (rpcd): the same data as JSON
