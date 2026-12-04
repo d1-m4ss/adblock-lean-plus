@@ -150,15 +150,21 @@ user_rule() ( set -f
 
 mark_get() { sed -n "s/^$1=//p" "${MARK}" 2>/dev/null; }
 
-# did the last update, run after 'on', load our list? Not if the download failed (adblock-lean installs the set
-# without it) or if the run kept the old set
+# our list in the blocklist, from the last update since 'on': yes; no (its download failed); pending (no update
+# since 'on'); unknown (the update kept the previous set, which may or may not have it)
 list_loaded() {
 	local since
-	since="$(date -r "${MARK}" +%s 2>/dev/null)" || return 1
+	since="$(date -r "${MARK}" +%s 2>/dev/null)" || { echo pending; return; }
 	awk -v l="${LIST}" -v s="${since}" '
 		$1 == "run" { good = ($3 == 1) }
-		$1 == "list" && $7 == l { ok = ($2 == "ok" && $3 >= s) }
-		END { exit !(ok && good) }' "${CFG_DIR}/list-status" 2>/dev/null
+		$1 == "list" && $7 == l && $3 >= s { st = $2 }
+		END { print (st == "" ? "pending" : st == "fail" ? "no" : good ? "yes" : "unknown") }' \
+		"${CFG_DIR}/list-status" 2>/dev/null || echo pending
+}
+# did our list fail to download in the run started at $1?
+list_failed() {
+	awk -v l="${LIST}" -v t="$1" '$1 == "list" && $7 == l && $2 == "fail" && $3 >= t { f = 1 } END { exit !f }' \
+		"${CFG_DIR}/list-status" 2>/dev/null
 }
 
 show_status() {
@@ -180,7 +186,7 @@ show_status() {
 	say "state=${state}"
 	say "list=${list}"
 	say "rule=${rule}"
-	[ "${list}" != added ] || say "list_loaded=$(list_loaded && echo yes || echo no)"
+	[ "${list}" != added ] || say "list_loaded=$(list_loaded)"
 }
 
 busy() {
@@ -264,8 +270,8 @@ warn_failed() {
 	[ -z "${f}" ] || say "WARNING: not downloaded, missing from the blocklist until the next successful update: ${f}"
 }
 
-# returns 0: done (or adblock-lean is not filtering: no update), 1: adblock-lean failed or stopped, 2: it ran but did
-# not install a new set with our list (download failed): the set it filters with stays as it was
+# returns 0: done (or adblock-lean is not filtering: no update), 1: failed (adblock-lean failed or stopped, or did not
+# install the intended set), 2: only the download of our list failed (when it had to be in the set)
 update_lists() { # 1: 1 if our list must be in the new set
 	local try=0 i t0
 	${ACTIVE_CHECK} || [ "${WAS_ACTIVE}" = 1 ] || { say "adblock-lean is not filtering now: the lists take effect at its next start"; return 0; }
@@ -278,8 +284,9 @@ update_lists() { # 1: 1 if our list must be in the new set
 		if "${SERVICE}" start >/dev/null 2>&1; then
 			warn_failed "${t0}"
 			run_good "${t0}" "$1" && return 0
+			[ "$1" != 1 ] || ! list_failed "${t0}" || return 2
 			say "the update did not install a new blocklist with the intended lists"
-			return 2
+			return 1
 		fi
 		if ! busy; then
 			# stopped meanwhile (or left without a blocklist): do not start it again behind the user's back
@@ -402,7 +409,7 @@ switch_on() {
 	CHANGING=0
 	say "switched on"
 	# the list could not be downloaded: kept in the settings, adblock-lean takes it in at its next good update
-	[ "${ul}" != 2 ] || say "WARNING: the list ${LIST} is not in the blocklist yet (download failed): port 853 is blocked, the names of DoH servers are not until the next successful update ('Update lists now')"
+	[ "${ul}" != 2 ] || say "WARNING: could not download the list ${LIST}: port 853 is blocked; the list stays in the settings and is taken in by the next successful update ('Update lists now')"
 }
 
 switch_off() {

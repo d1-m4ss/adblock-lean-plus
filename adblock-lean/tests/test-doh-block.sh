@@ -192,15 +192,15 @@ reset; printf '1 raw hagezi:pro\n0 raw hagezi:doh my name\n' > "${SUBS}"; run on
 check "subscriptions: the user's own line stays" "$(cat "${SUBS}")" "1 raw hagezi:pro
 0 raw hagezi:doh my name"
 
-# the update ran but our list could not be downloaded (the old set was restored, or the list was skipped): the rule
-# alone already blocks DoT, so the switch stays on with the list in the settings, retried at the next update
-for how in restored skipped; do
-	reset; : > "${T}/service.${how}"; run on
+# our list could not be downloaded (a set without it was installed, or every HaGeZi list failed and the old set was
+# kept): the rule alone already blocks DoT, so the switch stays on with the list in the settings, retried later
+for how in skipped "skipped restored"; do
+	reset; for f in ${how}; do : > "${T}/service.${f}"; done; run on
 	check "list not downloaded (${how}): on succeeds" "${rc}" 0
 	check "list not downloaded (${how}): the list stays in the settings" "$(lists)" "hagezi:pro hagezi:tif hagezi:doh"
 	has "list not downloaded (${how}): our rule is there" "$(rule)" "dest_port='853'"
 	check "list not downloaded (${how}): one update, no rebuild" "$(calls)" "start "
-	has "list not downloaded (${how}): the user is warned" "${out}" "WARNING: the list hagezi:doh is not in the blocklist yet"
+	has "list not downloaded (${how}): the user is warned" "${out}" "WARNING: could not download the list hagezi:doh"
 	has "list not downloaded (${how}): told that port 853 is blocked" "${out}" "port 853 is blocked"
 	run status
 	check "list not downloaded (${how}): status" "${out}" "state=on
@@ -212,12 +212,18 @@ list_loaded=no"
 	run status; has "list not downloaded (${how}): loaded after a later update" "${out}" "list_loaded=yes"
 	run off; check "list not downloaded (${how}): off works" "${rc}" 0
 done
-# a nightly update that fails to download our list after it was loaded: reported as not loaded
+# the list downloaded but the run kept the old set anyway (another reason, maybe our list): put back, as before
+reset; before="$(snap)"; : > "${T}/service.restored"; run on
+check "old set kept, list downloaded: reported as failed" "$([ "${rc}" != 0 ] && echo failed)" failed
+check "old set kept, list downloaded: settings put back" "$(snap)" "${before}"
+# later updates: a failed download is 'no'; a run that kept the old set says nothing about our list: 'unknown'
 reset; run on; : > "${T}/service.skipped"; "${T}/service" start
 run status; has "nightly download failed: reported" "${out}" "list_loaded=no"
-# a list-status line from before the switch was turned on does not count
+reset; run on; : > "${T}/service.restored"; "${T}/service" start
+run status; has "nightly run kept the old set: unknown" "${out}" "list_loaded=unknown"
+# no update since 'on' (adblock-lean not filtering): pending; a list-status line from before 'on' does not count
 reset; printf 'run 1 1\nlist ok 1 1 100 - hagezi:doh\n' > "${T}/cfg/list-status"; DOH_ACTIVE_CHECK=false; run on; DOH_ACTIVE_CHECK=true
-run status; has "old list-status line: not loaded" "${out}" "list_loaded=no"
+run status; has "no update since on: pending" "${out}" "list_loaded=pending"
 # the list is the user's own: no list_loaded line (it may be there under another name)
 reset "hagezi:doh hagezi:pro"; run on; run status
 check "own list: no list_loaded line" "$(printf '%s\n' "${out}" | grep -c list_loaded)" 0

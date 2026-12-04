@@ -422,7 +422,8 @@ the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
   `lan`), then updates the lists. A list or an equivalent rule that you already have is noted as yours.
 - If `hagezi:doh` can not be downloaded (HaGeZi's GitHub and its GitLab mirror both unreachable), the switch still
   goes on: the rule blocks port 853 at once, the list stays in the settings and is taken in by the next successful
-  update. Until then the Overview shows a warning; the same warning appears when a later update fails to load it.
+  update. The Overview shows a warning while the last update could not download it. If the list downloaded but
+  adblock-lean still kept its previous blocklist (e.g. the new one failed its checks), the switch puts everything back.
 - **Off** removes exactly what *On* added; yours stay, and so does the rule if you edited it. If the lists cannot be
   downloaded then, the settings are still switched off and the old blocklist stays until the next successful update.
 - The list counts as yours under any of its names (`hagezi:doh`, the full bypass list, their HaGeZi URLs, in any

@@ -39,8 +39,14 @@ check "release: second one today gets .2" "$(webver "${T}/adblock-lean/adblock-l
 RELEASE_ROOT="${T}" RELEASE_NO_GIT=1 sh "${R}/tools/release.sh" >/dev/null 2>&1
 check "release: third one today gets .3" "$(webver "${T}/adblock-lean/adblock-lean")" "${today}.3"
 check "release: only the version line changed" \
-	"$(grep -v '^ABL_VERSION=' "${T}/adblock-lean/adblock-lean" | cksum)" "$(grep -v '^ABL_VERSION=' "${B}/adblock-lean" | cksum)"
+	"$(grep -v '^ABL_VERSION=' "${T}/adblock-lean/adblock-lean")" "$(grep -v '^ABL_VERSION=' "${B}/adblock-lean")"
 check "release: one version line" "$(grep -c '^ABL_VERSION=' "${T}/adblock-lean/adblock-lean")" 1
+
+# a clock behind the last release: refused, nothing changed
+sed 's/^ABL_VERSION=.*/ABL_VERSION=2099.01.01/' "${B}/adblock-lean" > "${T}/adblock-lean/adblock-lean"
+RELEASE_ROOT="${T}" RELEASE_NO_GIT=1 sh "${R}/tools/release.sh" >/dev/null 2>&1; rc=$?
+check "release: clock behind the last release refused" "$([ "${rc}" != 0 ] && echo refused)" refused
+check "release: clock behind: version kept" "$(webver "${T}/adblock-lean/adblock-lean")" 2099.01.01
 
 [ "${fails}" = 0 ] && { echo "PASS ${n}/${n}"; exit 0; }
 echo "FAIL ${fails}/${n}"; exit 1
