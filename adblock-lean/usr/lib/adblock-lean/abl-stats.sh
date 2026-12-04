@@ -47,6 +47,7 @@ DNS_CHECK="${STATS_DNS_CHECK:-dns_check}" LOGGER="${STATS_LOGGER:-logger -t adbl
 
 mode() { sed -n 's/^mode=//p' "${MODE_FILE}" 2>/dev/null; }
 size() { if [ -f "$1" ]; then wc -c < "$1"; else echo 0; fi; }
+lines() { if [ -f "$1" ]; then wc -l < "$1"; else echo 0; fi; } # a missing file: 0, and no error in the syslog
 
 # dnsmasq conf-dirs of the blockset with the lowest id; else the only /tmp/dnsmasq*.d
 conf_dirs() {
@@ -148,10 +149,10 @@ collect_once() {
 		${SIGNAL} 10; touch "${D}/upstream"
 	fi
 	# kept small: 7 days of hourly top lists, counters and answer times
-	[ "$(wc -l < "${D}/tops" 2>/dev/null || echo 0)" -le 12000 ] || { tail -n 10080 "${D}/tops" > "${D}/tops.t"; mv "${D}/tops.t" "${D}/tops"; }
-	[ "$(wc -l < "${D}/hours" 2>/dev/null || echo 0)" -le 200 ] || { tail -n 168 "${D}/hours" > "${D}/hours.t"; mv "${D}/hours.t" "${D}/hours"; }
-	[ "$(wc -l < "${D}/upstream.hist" 2>/dev/null || echo 0)" -le 3000 ] || { tail -n 2000 "${D}/upstream.hist" > "${D}/u.t"; mv "${D}/u.t" "${D}/upstream.hist"; }
-	[ "$(wc -l < "${D}/collect.log" 2>/dev/null || echo 0)" -le 200 ] || { tail -n 100 "${D}/collect.log" > "${D}/c.t"; mv "${D}/c.t" "${D}/collect.log"; }
+	[ "$(lines "${D}/tops")" -le 12000 ] || { tail -n 10080 "${D}/tops" > "${D}/tops.t"; mv "${D}/tops.t" "${D}/tops"; }
+	[ "$(lines "${D}/hours")" -le 200 ] || { tail -n 168 "${D}/hours" > "${D}/hours.t"; mv "${D}/hours.t" "${D}/hours"; }
+	[ "$(lines "${D}/upstream.hist")" -le 3000 ] || { tail -n 2000 "${D}/upstream.hist" > "${D}/u.t"; mv "${D}/u.t" "${D}/upstream.hist"; }
+	[ "$(lines "${D}/collect.log")" -le 200 ] || { tail -n 100 "${D}/collect.log" > "${D}/c.t"; mv "${D}/c.t" "${D}/collect.log"; }
 	return 0
 }
 safety_stop() {

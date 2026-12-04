@@ -138,8 +138,8 @@ check "unload: conf removed, restart" "$([ -e "${C}" ] && echo left || echo gone
 
 ## one collector round
 st boot >/dev/null; calls restart >/dev/null
-mkdir -p "${T}/d"; cp "${P}/log" "${T}/run/abl-q.log"
-st once >/dev/null
+mkdir -p "${T}/d"; cp "${P}/log" "${T}/run/abl-q.log"; rm -f "${T}/d/tops" "${T}/d/hours" "${T}/d/upstream.hist" "${T}/d/collect.log"
+check "round: no stderr while the hourly files do not exist yet" "$(sh "${S}" once 2>&1 >/dev/null)" ""
 check "round: log rotated, new one opened, old one removed" "$([ -e "${T}/run/abl-q.log" ] && echo new) $([ -e "${T}/run/abl-q.1" ] && echo old-left || echo old-gone)" "new old-gone"
 check "round: records written" "$(wc -l < "${T}/d/r.cur")" 7
 check "round: SIGUSR2 (the log brought its own answer times: no SIGUSR1)" "$(calls sig)" "12 "
