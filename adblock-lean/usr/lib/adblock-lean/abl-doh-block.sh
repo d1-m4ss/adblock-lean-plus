@@ -158,8 +158,10 @@ list_loaded() {
 	awk -v l="${LIST}" -v s="${since}" '
 		$1 == "run" { good = ($3 == 1); rt = $2 }
 		$1 == "list" && $7 == l && $3 >= s { st = $2; at = $3 }
-		# a run that installed nothing new (old set kept; with STOP no run line at all) leaves it unknown
-		END { print (st == "" ? "pending" : !(good && rt >= at) ? "unknown" : st == "fail" ? "no" : "yes") }' \
+		# a run that installed nothing new (old set kept; with STOP no run line at all) leaves it unknown, unless the
+		# set in use is from before 'on' (it can not have the list)
+		END { print (st == "" ? "pending" : st == "fail" && rt < s ? "no" : !(good && rt >= at) ? "unknown" : \
+			st == "fail" ? "no" : "yes") }' \
 		"${CFG_DIR}/list-status" 2>/dev/null || echo pending
 }
 # did our list fail to download in the run started at $1?
