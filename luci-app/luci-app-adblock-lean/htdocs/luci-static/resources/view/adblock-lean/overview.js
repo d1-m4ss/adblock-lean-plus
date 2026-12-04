@@ -18,6 +18,7 @@ var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscr
 var callCatalog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_catalog', expect: { '': {} } });
 var callGetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'get_doh_block', expect: { '': {} } });
 var callSetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'set_doh_block', params: [ 'enable' ], expect: { '': {} } });
+var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text', 'dry_run' ], expect: { '': {} } });
 
@@ -123,10 +124,29 @@ function row(label, value) {
 return view.extend({
 	load: function() {
 		var self = this;
-		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}) ]).then(function(r) {
+		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}), L.resolveDefault(callGetStats(), {}) ]).then(function(r) {
 			self.doh = r[1];
+			self.stats = r[2];
 			return r[0];
 		});
+	},
+
+	// one line from the statistics page: the last 24 hours and the upstream answer time
+	renderStatsLine: function(s) {
+		var link = function(text) { return E('a', { 'href': L.url('admin/services/adblock-lean/stats') }, text); };
+		if (!s || !s.available)
+			return '';
+		if (s.mode !== 'counts' && s.mode !== 'log')
+			return E('table', { 'class': 'table' }, row(_('Statistics'), [ _('off') + ' (', link(_('turn on')), ')' ]));
+		var tot = 0, blk = 0;
+		(s.hours || []).forEach(function(h) { tot += h[1]; blk += h[2]; });
+		var used = (s.upstream || []).filter(function(u) { return u[2] > 0; });
+		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
+		return E('table', { 'class': 'table' }, [
+			row(_('Last 24 hours'), [ _('%s queries, %s blocked (%s)').format(fmtInt(tot), fmtInt(blk), tot ? (100 * blk / tot).toFixed(1) + ' %' : '-'),
+				' · ', link(_('statistics')) ]),
+			row(_('Upstream answer time'), avg != null ? _('%d ms (mean of the DoH/DNS servers)').format(avg) : _('not measured yet'))
+		]);
 	},
 
 	// the switch "block encrypted DNS bypass": the list hagezi:doh and a firewall rule for port 853
@@ -624,6 +644,12 @@ return view.extend({
 			dom.content(document.getElementById('abl-lists'), self.renderLists(st));
 			dom.content(document.getElementById('abl-alerts'), self.renderAlerts(st));
 			dom.content(document.getElementById('abl-buttons'), self.renderButtons(st));
+			// the statistics every 30 s
+			self.polls = (self.polls || 0) + 1;
+			if (self.polls % 6 === 0)
+				return L.resolveDefault(callGetStats(), {}).then(function(s) {
+					dom.content(document.getElementById('abl-stats-line'), self.renderStatsLine(s));
+				});
 		});
 	},
 
@@ -639,6 +665,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Status')),
 				E('div', { 'id': 'abl-status' }, this.renderStatus(st)),
+				E('div', { 'id': 'abl-stats-line' }, this.renderStatsLine(this.stats)),
 				E('div', { 'id': 'abl-buttons', 'style': 'margin-top:1em' }, this.renderButtons(st))
 			]),
 			E('div', { 'class': 'cbi-section' }, [

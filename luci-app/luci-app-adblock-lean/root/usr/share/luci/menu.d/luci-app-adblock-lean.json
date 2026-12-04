@@ -19,6 +19,14 @@
 			"path": "adblock-lean/overview"
 		}
 	},
+	"admin/services/adblock-lean/stats": {
+		"title": "Statistics",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "adblock-lean/stats"
+		}
+	},
 	"admin/services/adblock-lean/lists": {
 		"title": "Lists",
 		"order": 20,

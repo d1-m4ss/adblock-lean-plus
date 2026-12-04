@@ -487,9 +487,22 @@ step "adblock-lean-plus scripts"
 cp "$STAGE/adblock-lean/adblock-lean" "$SVC" && chmod 755 "$SVC" || die "can not write $SVC"
 mkdir -p /usr/lib/adblock-lean "$CFG" || die "can not create directories"
 for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.sh; do
-	cp "$f" /usr/lib/adblock-lean/ && chmod 644 "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
+	# a rename, not an overwrite: a script still running (the statistics collector) keeps reading its old file
+	cp "$f" "/usr/lib/adblock-lean/${f##*/}.new" && chmod 644 "/usr/lib/adblock-lean/${f##*/}.new" &&
+		mv "/usr/lib/adblock-lean/${f##*/}.new" "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
 done
 cp "$STAGE/adblock-lean/etc/adblock-lean/99-abl-hotplug.sh" "$CFG/" || die "can not write $CFG"
+# statistics (optional, off until switched on): the parser, and the service that runs the collector. Replaced with a
+# rename: the collector may be running from the old file
+for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.awk; do
+	cp "$f" "/usr/lib/adblock-lean/${f##*/}.new" && chmod 644 "/usr/lib/adblock-lean/${f##*/}.new" &&
+		mv "/usr/lib/adblock-lean/${f##*/}.new" "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
+done
+cp "$STAGE/adblock-lean/etc/init.d/adblock-lean-stats" /etc/init.d/adblock-lean-stats.new && chmod 755 /etc/init.d/adblock-lean-stats.new &&
+	mv /etc/init.d/adblock-lean-stats.new /etc/init.d/adblock-lean-stats || die "can not write /etc/init.d/adblock-lean-stats"
+if [ -f "$CFG/stats" ] && /etc/init.d/adblock-lean-stats enabled; then
+	/etc/init.d/adblock-lean-stats restart >/dev/null 2>&1 && say "  statistics: collector restarted with the new version"
+fi
 md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh \
 	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh > "$CFG/abl-reg.md5" || die "can not register files"
 # the update and uninstall commands; replaced with a rename, as the update command may be the one running

@@ -248,6 +248,11 @@ if [ "$blocker" = 1 ]; then
 		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off 2>&1 | grep -E "ERROR|WARNING|changed" | sed 's/^/  /'
 		[ ! -f "$CFG/doh-block" ] || doh_ok=0
 	fi
+	# statistics, if they were on: dnsmasq's query log off, the collector and its service removed
+	if [ -f /usr/lib/adblock-lean/abl-stats.sh ] && { [ -f "$CFG/stats" ] || [ -e /etc/init.d/adblock-lean-stats ]; }; then
+		sh /usr/lib/adblock-lean/abl-stats.sh off 2>&1 | grep -E "ERROR|WARNING" | sed 's/^/  /'
+	fi
+	rm -f /etc/init.d/adblock-lean-stats
 	# adblock-lean's own uninstall: stops filtering, removes scripts, boot and cron entries and addnmounts.
 	# It always keeps the settings here: they (and the DoH marker among them) go at the end, once all else worked.
 	if [ "$doh_ok" = 0 ]; then
