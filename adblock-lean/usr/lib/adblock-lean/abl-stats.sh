@@ -78,13 +78,26 @@ unload_conf() {
 	return "${removed}"
 }
 conf_loaded() {
-	local d
-	for d in $(conf_dirs); do [ -e "${d}/${CONF_NAME}" ] || return 1; done
+	local d dirs
+	dirs="$(conf_dirs)" || return 1
+	for d in ${dirs}; do [ -e "${d}/${CONF_NAME}" ] || return 1; done
 	return 0
+}
+# another log-facility or log-async for dnsmasq (uci, another conf-dir file, the generated config): dnsmasq refuses
+# to start with two ("illegal repeated keyword"). Prints where.
+conflict() {
+	local f
+	${STATS_UCI:-uci} -q show dhcp 2>/dev/null | grep -q "^dhcp\.[^.]*\.logfacility=" && { echo "uci dhcp logfacility"; return 0; }
+	for f in ${STATS_DNSMASQ_FILES:-/tmp/dnsmasq*.d/* /var/etc/dnsmasq.conf.*}; do
+		[ -f "${f}" ] && [ "${f##*/}" != "${CONF_NAME}" ] || continue
+		case "${f##*/}" in abl-*) continue ;; esac # adblock-lean's blocklists: large, and never this
+		grep -q -e '^log-facility' -e '^log-async' -e '^--log-facility' "${f}" 2>/dev/null && { echo "${f}"; return 0; }
+	done
+	return 1
 }
 segs_max() { # segments kept: 12 (6 MB) from 512 MB of RAM, 4 (2 MB) below
 	[ -z "${STATS_SEGS}" ] || { echo "${STATS_SEGS}"; return; }
-	[ "$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo)" -ge 500000 ] 2>/dev/null && echo 12 || echo 4
+	[ "$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo)" -ge 450000 ] 2>/dev/null && echo 12 || echo 4
 }
 
 ## the collector (procd runs it; it is restarted whenever it ends)
@@ -147,12 +160,28 @@ safety_stop() {
 	mkdir -p "${D}"; echo "$(date +%s) $1" > "${D}/STOPPED"
 	${LOGGER} -p user.warn "statistics stopped: $1"
 }
+# not collecting (stopped, or our conf file is not where it should be): dnsmasq must not log to nobody
+not_collecting() {
+	local c
+	if [ ! -f "${D}/STOPPED" ] && [ -n "$(mode)" ]; then
+		# the file was removed or the conf-dir changed: back where it belongs (dnsmasq restarted only if needed)
+		c="$(conflict)" && { safety_stop "dnsmasq has another log setting (${c})"; return; }
+		if unload_conf; then ${RESTART}; fi
+		if load_conf && ${RUNNING}; then ${RESTART}; fi
+		return
+	fi
+	# stopped: a conf file left anywhere comes out, and so does any log
+	if unload_conf; then ${RESTART}; fi
+	rm -f "${RUN}"/abl-q.*
+}
 collector() {
 	mkdir -p "${D}" || die "can not create ${D}"
 	LDOM="$(uci -q get dhcp.@dnsmasq[0].domain)"; LDOM="${LDOM:-lan}"
 	while :; do
 		# stopped for safety: wait for 'off' (or 'on' again); procd would only start this again
-		if [ -f "${D}/STOPPED" ] || ! conf_loaded; then sleep 60; continue; fi
+		if [ -f "${D}/STOPPED" ] || ! conf_loaded; then not_collecting; sleep 60; continue; fi
+		# a log setting added elsewhere (LuCI: DHCP and DNS -> Log facility) breaks the next dnsmasq start
+		c="$(conflict)" && { safety_stop "dnsmasq has another log setting (${c})"; continue; }
 		collect_once || continue
 		sleep "${INT}"
 	done
@@ -160,17 +189,22 @@ collector() {
 
 ## switching
 
-lock() {
+lock() { # mkdir is atomic; the pid file is what the LuCI backend looks at
 	local p
 	p="$(cat "${LOCK}" 2>/dev/null)"
 	[ -n "${p}" ] && [ "${p}" != $$ ] && kill -0 "${p}" 2>/dev/null && die "the statistics switch is already running"
-	echo $$ > "${LOCK}"; trap 'rm -f "${LOCK}"' EXIT
+	if ! mkdir "${LOCK}.d" 2>/dev/null; then
+		# a lock left by a switch that is gone: taken over once; a switch starting right now wins the mkdir
+		rm -rf "${LOCK}.d"; mkdir "${LOCK}.d" 2>/dev/null || die "the statistics switch is already running"
+	fi
+	echo $$ > "${LOCK}"; trap 'rm -rf "${LOCK}" "${LOCK}.d"' EXIT
 }
 on() {
-	local m="$1" was
+	local m="$1" was c
 	case "${m}" in counts|log) ;; *) die "mode must be counts or log" ;; esac
 	lock
 	conf_dirs >/dev/null || die "could not find the dnsmasq conf-dir (several dnsmasq instances are not supported)"
+	c="$(conflict)" && die "dnsmasq already has a log setting (${c}): remove it first (dnsmasq accepts only one)"
 	was="$(mode)"
 	mkdir -p "${CFG_DIR}" && echo "mode=${m}" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"
 	[ "${m}" = log ] || rm -rf "${D}/r.cur" "${D}/seg"
@@ -199,8 +233,15 @@ off() {
 # service start: the conf file into the conf-dirs; at boot that is before dnsmasq starts (START=18), later dnsmasq
 # has to restart to read it
 boot() {
+	local c
 	[ -n "$(mode)" ] || return 0
 	[ -f "${D}/STOPPED" ] && return 0
+	# with a second log setting dnsmasq would not start at all: leave the query log off
+	if c="$(conflict)"; then
+		unload_conf; mkdir -p "${D}"; echo "$(date +%s) dnsmasq has another log setting (${c})" > "${D}/STOPPED"
+		${LOGGER} -p user.warn "statistics not started: dnsmasq has another log setting (${c})"
+		return 0
+	fi
 	if load_conf && ${RUNNING}; then ${RESTART}; fi
 	return 0
 }
@@ -249,7 +290,7 @@ page() {
 		# each file is read oldest first: its matches are printed backwards when the next file starts
 		FNR == 1 && NR > 1 { flush(); if (done) exit }
 		(f == "all" || (f == "blocked" ? $4 == "b" : $4 != "b")) &&
-			(q == "" || index($5, q) || index($2, q) || index(tolower(host[$2]), q)) { buf[n++] = $0 }
+			(q == "" || index(tolower($5), q) || index($2, q) || index(tolower(host[$2]), q)) { buf[n++] = $0 }
 		function flush(   i, a) {
 			for (i = n - 1; i >= 0 && !done; i--) {
 				if (got >= from && got < to) { split(buf[i], a, "\t"); print a[1] "\t" a[2] "\t" (host[a[2]] != "" ? host[a[2]] : "-") "\t" a[3] "\t" a[4] "\t" a[5] }
@@ -293,6 +334,7 @@ case "$1" in
 	off) off ;;
 	run) collector ;;
 	once) mkdir -p "${D}"; LDOM=lan; collect_once ;; # one collector round (tests)
+	idle) mkdir -p "${D}"; not_collecting ;; # what the collector does while not collecting (tests)
 	boot) boot ;;
 	unload) unload ;;
 	page) page "$2" "$3" "$4" ;;

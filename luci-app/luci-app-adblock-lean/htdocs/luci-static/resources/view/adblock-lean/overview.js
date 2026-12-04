@@ -145,7 +145,7 @@ return view.extend({
 		return E('table', { 'class': 'table' }, [
 			row(_('Last 24 hours'), [ _('%s queries, %s blocked (%s)').format(fmtInt(tot), fmtInt(blk), tot ? (100 * blk / tot).toFixed(1) + ' %' : '-'),
 				' · ', link(_('statistics')) ]),
-			row(_('Upstream answer time'), avg != null ? _('%d ms (mean of the DoH/DNS servers)').format(avg) : _('not measured yet'))
+			row(_('Upstream answer time'), [ document.createTextNode(avg != null ? _('%d ms (mean of the DoH/DNS servers)').format(avg) : _('not measured yet')) ])
 		]);
 	},
 

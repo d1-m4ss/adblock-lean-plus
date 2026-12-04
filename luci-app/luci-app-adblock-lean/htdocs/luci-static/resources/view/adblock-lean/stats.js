@@ -17,6 +17,8 @@ var RESULT = {
 	l: [ C_TIME, _('Local') ], o: [ C_TIME, _('Other') ]
 };
 
+// anything that came from a DNS query or the router is set as text, never as HTML (E() with one string sets HTML)
+function T(v) { return document.createTextNode(v == null ? '' : String(v)); }
 function fmtInt(n) { return (+n || 0).toLocaleString(); }
 function pct(a, b) { return b ? (100 * a / b).toFixed(1) + ' %' : '-'; }
 function hhmm(ts) { var d = new Date(ts * 1000); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
@@ -27,9 +29,9 @@ function when(ts, now) {
 
 function tile(label, value, sub) {
 	return E('div', { 'style': 'flex:1;min-width:9em;padding:.6em .8em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
-		E('div', { 'style': 'font-size:85%;opacity:.75' }, label),
-		E('div', { 'style': 'font-size:150%;font-weight:bold' }, value),
-		sub ? E('div', { 'style': 'font-size:85%;opacity:.75' }, sub) : ''
+		E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(label) ]),
+		E('div', { 'style': 'font-size:150%;font-weight:bold' }, [ T(value) ]),
+		sub ? E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(sub) ]) : ''
 	]);
 }
 
@@ -46,17 +48,17 @@ function bars(slots, height, title) {
 					}));
 			})),
 		E('div', { 'style': 'display:flex;justify-content:space-between;font-size:80%;opacity:.7' }, [
-			E('span', {}, slots.length ? hhmm(slots[0].ts) : ''), E('span', {}, title || ''), E('span', {}, _('now'))
+			E('span', {}, [ T(slots.length ? hhmm(slots[0].ts) : '') ]), E('span', {}, [ T(title) ]), E('span', {}, [ T(_('now')) ])
 		])
 	]);
 }
 
 function table(head, rows, empty) {
 	return E('table', { 'class': 'table' }, [
-		E('tr', { 'class': 'tr table-titles' }, head.map(function(h) { return E('th', { 'class': 'th' }, h); }))
+		E('tr', { 'class': 'tr table-titles' }, head.map(function(h) { return E('th', { 'class': 'th' }, [ T(h) ]); }))
 	].concat(rows.length ? rows.map(function(r) {
-		return E('tr', { 'class': 'tr' }, r.map(function(c) { return E('td', { 'class': 'td' }, c); }));
-	}) : [ E('tr', { 'class': 'tr placeholder' }, E('td', { 'class': 'td', 'colspan': head.length }, E('em', {}, empty))) ]));
+		return E('tr', { 'class': 'tr' }, r.map(function(c) { return E('td', { 'class': 'td' }, [ typeof c === 'object' ? c : T(c) ]); }));
+	}) : [ E('tr', { 'class': 'tr placeholder' }, [ E('td', { 'class': 'td', 'colspan': head.length }, [ E('em', {}, [ T(empty) ]) ]) ]) ]));
 }
 
 return view.extend({
@@ -77,7 +79,7 @@ return view.extend({
 		return E([], [
 			E('p', {}, _('Optional. Kept in RAM only (at most about %d MB of query log) and started anew after a reboot. To collect it, dnsmasq logs every query; this costs well under 1 ms per answer.').format(mb)),
 			E('p', {}, E('em', {}, _('The query log shows which device asked for which name. Tell the people using this network, or keep it to counters.'))),
-			st.stopped ? E('div', { 'class': 'alert-message warning' }, _('Stopped for safety: %s. Choose a setting again to restart.').format(st.stopped)) : '',
+			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Choose a setting again to restart.').format(st.stopped)) ]) : '',
 			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;flex-wrap:wrap' }, [
 				sel,
 				E('button', { 'class': 'cbi-button cbi-button-apply', 'disabled': st.running ? '' : null, 'click': function() {
@@ -85,11 +87,11 @@ return view.extend({
 					return callSetStats(m).then(function(r) {
 						if (!r || !r.ok) throw new Error((r && r.error) || _('failed'));
 						return self.refresh();
-					}).catch(function(e) { ui.addNotification(null, E('p', {}, e.message), 'error'); });
+					}).catch(function(e) { ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error'); });
 				} }, _('Apply')),
 				st.running ? E('span', { 'class': 'spinning' }, _('Applying: dnsmasq restarts…')) : ''
 			]),
-			st.switch_log && !st.running && /ERROR|WARNING/.test(st.switch_log) ? E('pre', { 'style': 'white-space:pre-wrap' }, st.switch_log) : ''
+			st.switch_log && !st.running && /ERROR|WARNING/.test(st.switch_log) ? E('pre', { 'style': 'white-space:pre-wrap' }, [ T(st.switch_log) ]) : ''
 		]);
 	},
 
@@ -120,9 +122,9 @@ return view.extend({
 			bars(slots, 110, _('queries per hour')),
 			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time')),
 			bars(lslots, 50, _('ms, hourly mean')),
-			used.length ? E('p', { 'style': 'font-size:90%' }, up.map(function(u) {
+			used.length ? E('p', { 'style': 'font-size:90%' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
-			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) :
+			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
 				E('p', { 'style': 'font-size:90%' }, E('em', {}, _('No answer times yet: dnsmasq reports them every few minutes while this page is open.')))
 		]);
 	},
@@ -136,7 +138,7 @@ return view.extend({
 			E('div', { 'style': 'flex:1;min-width:14em' }, [
 				E('h4', {}, _('Busiest devices')),
 				table([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {
-					return [ t[1] ? E('span', { 'title': t[0] }, t[1]) : t[0], fmtInt(t[2]) ];
+					return [ t[1] ? E('span', { 'title': t[0] }, [ T(t[1]) ]) : t[0], fmtInt(t[2]) ];
 				}), _('None yet'))
 			])
 		]);
@@ -146,12 +148,12 @@ return view.extend({
 		var self = this;
 		var rows = (q.rows || []).map(function(r) {
 			var res = RESULT[r[4]] || RESULT.o;
-			return [ when(r[0], now), r[2] ? E('span', { 'title': r[1] }, r[2]) : r[1], r[5], r[3],
-				E('span', { 'style': 'color:' + res[0] + ';font-weight:' + (r[4] === 'b' ? 'bold' : 'normal') }, res[1]) ];
+			return [ when(r[0], now), r[2] ? E('span', { 'title': r[1] }, [ T(r[2]) ]) : r[1], r[5], r[3],
+				E('span', { 'style': 'color:' + res[0] + ';font-weight:' + (r[4] === 'b' ? 'bold' : 'normal') }, [ T(res[1]) ]) ];
 		});
 		var go = function(p) { self.page = Math.max(0, p); return self.loadLog(); };
 		return E([], [
-			q.ok === false ? E('div', { 'class': 'alert-message warning' }, q.error) : '',
+			q.ok === false ? E('div', { 'class': 'alert-message warning' }, [ T(q.error) ]) : '',
 			table([ _('Time'), _('Device'), _('Name'), _('Type'), _('Result') ], rows,
 				this.search || this.filter !== 'all' ? _('Nothing matches') : _('No queries yet')),
 			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;margin-top:.5em' }, [
@@ -209,8 +211,11 @@ return view.extend({
 			}
 			if (document.getElementById('abl-stats-day')) dom.content(document.getElementById('abl-stats-day'), self.renderDay(st));
 			if (document.getElementById('abl-stats-tops')) dom.content(document.getElementById('abl-stats-tops'), self.renderTops(st));
-			// the newest page follows new queries; an older page or a search stays as it is
-			if (st.mode === 'log' && self.page === 0 && !self.search && document.getElementById('abl-qlog')) return self.loadLog();
+			// the newest page of all queries follows new queries every 30 s; a filter, an older page or a search stays
+			// as it is (Refresh): a rare filter match would make the router read the whole log each time
+			self.polls = (self.polls || 0) + 1;
+			if (st.mode === 'log' && self.page === 0 && !self.search && self.filter === 'all' && self.polls % 3 === 0 &&
+			    document.getElementById('abl-qlog')) return self.loadLog();
 		});
 	},
 

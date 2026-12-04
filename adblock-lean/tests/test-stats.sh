@@ -86,12 +86,14 @@ printf '#!/bin/sh\necho restart >> "%s/restart.calls"\n' "${T}" > "${T}/restart"
 printf '#!/bin/sh\necho "$*" >> "%s/svc.calls"\n' "${T}" > "${T}/svc"
 printf '#!/bin/sh\n[ ! -f "%s/dnsfail" ]\n' "${T}" > "${T}/dns"
 printf '#!/bin/sh\ncat >/dev/null; echo "$*" >> "%s/logger.calls"\n' "${T}" > "${T}/logger"
-chmod 755 "${T}/sig" "${T}/restart" "${T}/svc" "${T}/dns" "${T}/logger"
+printf '#!/bin/sh\ncat "%s/uci.out" 2>/dev/null\n' "${T}" > "${T}/uci"
+mkdir -p "${T}/varetc"
+chmod 755 "${T}/sig" "${T}/restart" "${T}/svc" "${T}/dns" "${T}/logger" "${T}/uci"
 printf '1796400000 aa:bb:cc:dd:ee:01 10.0.0.5 laptop *\n1796400000 aa:bb:cc:dd:ee:02 10.0.0.6 * *\n' > "${T}/leases"
 export ABL_CFG_DIR="${T}/cfg" STATS_DIR="${T}/d" STATS_RUN_DIR="${T}/run" STATS_LIB="${B}/usr/lib/adblock-lean" \
 	STATS_CONF_DIRS="${T}/confd" STATS_SVC="${T}/svc" STATS_LEASES="${T}/leases" STATS_LOCK="${T}/lock" \
 	STATS_SIGNAL="${T}/sig" STATS_RESTART="${T}/restart" STATS_RUNNING=false STATS_DNS_CHECK="${T}/dns" \
-	STATS_LOGGER="${T}/logger" STATS_NOWAIT=1 STATS_SEGS=12
+	STATS_LOGGER="${T}/logger" STATS_NOWAIT=1 STATS_SEGS=12 STATS_DNSMASQ_FILES="${T}/confd/* ${T}/varetc/*" STATS_UCI="${T}/uci"
 st() { sh "${S}" "$@" 2>&1; }
 calls() { [ -f "${T}/$1.calls" ] && tr '\n' ' ' < "${T}/$1.calls"; rm -f "${T}/$1.calls"; }
 C="${T}/confd/adblock-lean-plus-stats.conf"
@@ -162,6 +164,31 @@ check "round: log too big: syslog warning" "$(calls logger)" "-p user.warn stati
 check "status shows the stop" "$(st status | grep '^stopped=' | cut -c1-30)" "stopped=the query log grew ove"
 rm -rf "${T}/d"; st boot >/dev/null
 
+## another log setting for dnsmasq; the collector while not collecting
+rm -rf "${T}/d"; echo mode=log > "${T}/cfg/stats"; st boot >/dev/null; calls restart >/dev/null; calls logger >/dev/null
+echo "dhcp.cfg01411c.logfacility='/tmp/dns.log'" > "${T}/uci.out"
+has "on: refused with uci logfacility" "$(st on log)" "already has a log setting (uci dhcp logfacility)"
+rm -f "${T}/uci.out"; printf 'log-async=20\n' > "${T}/varetc/dnsmasq.conf.cfg01411c"
+has "on: refused with log-async in the generated config" "$(st on log)" "already has a log setting (${T}/varetc/dnsmasq.conf.cfg01411c)"
+rm -f "${C}"; st boot >/dev/null
+check "boot with another log setting: no conf, STOPPED, warning" "$([ -e "${C}" ] && echo conf || echo no-conf) $(cut -d' ' -f2- "${T}/d/STOPPED" | cut -c1-31) $(calls logger | cut -c1-48)" "no-conf dnsmasq has another log setting -p user.warn statistics not started: dnsmasq has"
+rm -f "${T}/varetc/dnsmasq.conf.cfg01411c"; rm -rf "${T}/d"; calls restart >/dev/null
+# the conf file disappeared (or the conf-dir changed): put back, dnsmasq restarted
+st boot >/dev/null; rm -f "${C}"
+STATS_RUNNING=true st idle >/dev/null
+check "not collecting, conf gone: put back, restart" "$(head -n1 "${C}") $(calls restart)" "log-queries=extra restart "
+# a conflict found while not collecting: safety stop
+printf 'log-facility=/x\n' > "${T}/confd/other.conf"; rm -f "${C}"
+st idle >/dev/null
+check "not collecting, another log setting: STOPPED" "$(cut -d' ' -f2- "${T}/d/STOPPED")" "dnsmasq has another log setting (${T}/confd/other.conf)"
+rm -f "${T}/confd/other.conf"; calls restart >/dev/null; calls logger >/dev/null
+# stopped, but a conf file and a log are still there: both removed, dnsmasq restarted
+conf_text() { printf 'log-queries=extra\nlog-facility=%s\nlog-async=50\n' "${T}/run/abl-q.log"; }
+conf_text > "${C}"; echo x > "${T}/run/abl-q.log"
+st idle >/dev/null
+check "stopped with a stray conf and log: removed, restart" "$([ -e "${C}" ] && echo conf)$([ -e "${T}/run/abl-q.log" ] && echo log) $(calls restart)" " restart "
+rm -rf "${T}/d"
+
 ## the query log
 mkdir -p "${T}/d/seg"
 # 120 records: seg 1 = 1..50, seg 2 = 51..100, r.cur = 101..120; every third is blocked
@@ -176,6 +203,7 @@ check "page 1 ends exactly at the oldest: more 0" "$(pg blocked 0 | grep -c exam
 check "blocked only" "$(pg blocked 0 | head -n3 | cut -f5,6 | tr '\t\n' ': ')" "b:n120.example b:n117.example b:n114.example "
 check "allowed only" "$(pg allowed 0 | head -n2 | cut -f6 | tr '\n' ' ')" "n119.example n118.example "
 check "search by name" "$(pg all 0 n11 | grep -c example)" 11
+check "search by name, any case" "$(pg all 0 N119 | grep -c example)" 1
 check "search by client name" "$(pg all 0 LAPTOP | head -n1 | cut -f6) $(pg all 0 laptop | grep -c example)" "n119.example 50"
 has "search: odd characters refused" "$(pg all 0 'a"b')" "search: letters"
 has "page: not a number refused" "$(pg all x)" "page: a number"

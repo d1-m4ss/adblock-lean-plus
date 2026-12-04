@@ -500,9 +500,10 @@ for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.awk; do
 done
 cp "$STAGE/adblock-lean/etc/init.d/adblock-lean-stats" /etc/init.d/adblock-lean-stats.new && chmod 755 /etc/init.d/adblock-lean-stats.new &&
 	mv /etc/init.d/adblock-lean-stats.new /etc/init.d/adblock-lean-stats || die "can not write /etc/init.d/adblock-lean-stats"
-if [ -f "$CFG/stats" ] && /etc/init.d/adblock-lean-stats enabled; then
-	/etc/init.d/adblock-lean-stats restart >/dev/null 2>&1 && say "  statistics: collector restarted with the new version"
-fi
+# a running collector is ended; procd starts it again from the new files (a service restart would restart dnsmasq twice)
+for p in $(pgrep -f 'abl-stats.sh run' 2>/dev/null); do
+	kill "$p" 2>/dev/null && say "  statistics: the collector restarts with the new version"
+done
 md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh \
 	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh > "$CFG/abl-reg.md5" || die "can not register files"
 # the update and uninstall commands; replaced with a rename, as the update command may be the one running
