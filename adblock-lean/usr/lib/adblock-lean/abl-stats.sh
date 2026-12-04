@@ -46,7 +46,7 @@ SIGNAL="${STATS_SIGNAL:-signal}" RESTART="${STATS_RESTART:-dnsmasq_restart}" RUN
 DNS_CHECK="${STATS_DNS_CHECK:-dns_check}" LOGGER="${STATS_LOGGER:-logger -t adblock-lean-stats}"
 
 mode() { sed -n 's/^mode=//p' "${MODE_FILE}" 2>/dev/null; }
-size() { wc -c < "$1" 2>/dev/null || echo 0; }
+size() { if [ -f "$1" ]; then wc -c < "$1"; else echo 0; fi; }
 
 # dnsmasq conf-dirs of the blockset with the lowest id; else the only /tmp/dnsmasq*.d
 conf_dirs() {
@@ -176,12 +176,14 @@ not_collecting() {
 }
 collector() {
 	mkdir -p "${D}" || die "can not create ${D}"
-	LDOM="$(uci -q get dhcp.@dnsmasq[0].domain)"; LDOM="${LDOM:-lan}"
+	LDOM="$(uci -q get dhcp.@dnsmasq[0].domain)"; LDOM="${LDOM:-lan}"; r=0
 	while :; do
 		# stopped for safety: wait for 'off' (or 'on' again); procd would only start this again
 		if [ -f "${D}/STOPPED" ] || ! conf_loaded; then not_collecting; sleep 60; continue; fi
 		# a log setting added elsewhere (LuCI: DHCP and DNS -> Log facility) breaks the next dnsmasq start
-		c="$(conflict)" && { safety_stop "dnsmasq has another log setting (${c})"; continue; }
+		# (once a minute: it reads the other files in the conf-dir)
+		r=$((r + 1))
+		[ $((r % 6)) != 1 ] || { c="$(conflict)" && { safety_stop "dnsmasq has another log setting (${c})"; continue; }; }
 		collect_once || continue
 		sleep "${INT}"
 	done
