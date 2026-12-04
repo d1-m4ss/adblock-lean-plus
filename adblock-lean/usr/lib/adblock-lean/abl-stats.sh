@@ -46,8 +46,8 @@ SIGNAL="${STATS_SIGNAL:-signal}" RESTART="${STATS_RESTART:-dnsmasq_restart}" RUN
 DNS_CHECK="${STATS_DNS_CHECK:-dns_check}" LOGGER="${STATS_LOGGER:-logger -t adblock-lean-stats}"
 
 mode() { sed -n 's/^mode=//p' "${MODE_FILE}" 2>/dev/null; }
-size() { if [ -f "$1" ]; then wc -c < "$1"; else echo 0; fi; }
-lines() { if [ -f "$1" ]; then wc -l < "$1"; else echo 0; fi; } # a missing file: 0, and no error in the syslog
+size() { { wc -c < "$1"; } 2>/dev/null || echo 0; } # a missing file: 0, and no error in the syslog
+lines() { { wc -l < "$1"; } 2>/dev/null || echo 0; }
 
 # dnsmasq conf-dirs of the blockset with the lowest id; else the only /tmp/dnsmasq*.d
 conf_dirs() {
@@ -132,15 +132,17 @@ collect_once() {
 		fi
 	fi
 	# segments: r.cur becomes seg/<number> at SEG bytes; the oldest beyond the limit are dropped
+	# (a switch to counts may remove seg/ while a round runs: errors here are not worth a syslog line)
 	if [ "$(size "${D}/r.cur")" -ge "${SEG}" ]; then
 		mkdir -p "${D}/seg"
-		last="$(ls "${D}/seg" | tail -n1)"
+		last="$(ls "${D}/seg" 2>/dev/null | tail -n1)"
 		n=$(( $(echo "${last:-0}" | sed 's/^0*//;s/^$/0/') + 1 ))
-		mv "${D}/r.cur" "${D}/seg/$(printf %010d "${n}")"
+		mv "${D}/r.cur" "${D}/seg/$(printf %010d "${n}")" 2>/dev/null ||
+			[ ! -e "${D}/r.cur" ] || echo "$(date) segment move failed" >> "${D}/collect.log"
 	fi
 	if [ -d "${D}/seg" ]; then
-		n=$(( $(ls "${D}/seg" | wc -l) - $(segs_max) + 1 ))
-		[ "${n}" -le 0 ] || ls "${D}/seg" | head -n "${n}" | sed "s|^|${D}/seg/|" | xargs rm -f
+		n=$(( $(ls "${D}/seg" 2>/dev/null | wc -l) - $(segs_max) + 1 ))
+		[ "${n}" -le 0 ] || ls "${D}/seg" 2>/dev/null | head -n "${n}" | sed "s|^|${D}/seg/|" | xargs rm -f
 	fi
 	[ "${norec}" = 0 ] || rm -rf "${D}/r.cur" "${D}/seg" # counts only: no records kept
 	# the per-server answer time (SIGUSR1): every hour, and every 5 min while a page asks for it

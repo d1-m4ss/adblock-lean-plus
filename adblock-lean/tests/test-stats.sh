@@ -153,6 +153,12 @@ check "round: no answer times for an hour: SIGUSR1" "$(calls sig)" "10 "
 cp "${P}/log" "${T}/run/abl-q.log"; STATS_SEG=100 STATS_SEGS=2 st once >/dev/null
 cp "${P}/log" "${T}/run/abl-q.log"; STATS_SEG=100 STATS_SEGS=2 st once >/dev/null
 check "round: full r.cur becomes a segment, the oldest is dropped" "$(ls "${T}/d/seg" | tr '\n' ' ')$([ -e "${T}/d/r.cur" ] && echo cur)" "0000000002 "
+# a switch to counts removes seg/ and r.cur while a round runs: a stand-in ls removes them just before listing
+mkdir -p "${T}/race" "${T}/d/seg"; : > "${T}/d/seg/0000000001"; : > "${T}/d/seg/0000000002"; : > "${T}/d/seg/0000000003"
+printf '%s\n' '#!/bin/sh' 'case "$1" in */seg) rm -rf "$1" "${1%/seg}/r.cur";; esac' 'exec busybox ls "$@"' > "${T}/race/ls"; chmod +x "${T}/race/ls"
+head -c 200 "${P}/log" > "${T}/d/r.cur"
+check "round: no stderr when seg/ goes away during the round" "$(PATH="${T}/race:${PATH}" STATS_SEG=100 STATS_SEGS=2 sh "${S}" once 2>&1 >/dev/null)" ""
+rm -rf "${T}/race"; mkdir -p "${T}/d/seg"; : > "${T}/d/seg/0000000009"; : > "${T}/d/r.cur" # records for the counts check below
 echo mode=counts > "${T}/cfg/stats"
 cp "${P}/log" "${T}/run/abl-q.log"; st once >/dev/null
 check "round, counts only: no records kept" "$(ls "${T}/d" | grep -cE '^(r.cur|seg)$')" 0
