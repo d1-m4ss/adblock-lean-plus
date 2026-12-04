@@ -223,6 +223,9 @@ reset; run on; : > "${T}/service.skipped"; "${T}/service" start
 run status; has "nightly download failed: reported" "${out}" "list_loaded=no"
 reset; run on; : > "${T}/service.restored"; "${T}/service" start
 run status; has "nightly run kept the old set: unknown" "${out}" "list_loaded=unknown"
+# blockset_part_failed_action=STOP: our download failed and the run wrote no run line (the old good one stays)
+reset; run on; sleep 1; t1=$(date +%s); printf 'run 1 1\nlist fail %s 0 0 net hagezi:doh\n' "${t1}" > "${T}/cfg/list-status"
+run status; has "STOP run without a run line: unknown" "${out}" "list_loaded=unknown"
 # no update since 'on' (adblock-lean not filtering): pending; a list-status line from before 'on' does not count
 reset; printf 'run 1 1\nlist ok 1 1 100 - hagezi:doh\n' > "${T}/cfg/list-status"; DOH_ACTIVE_CHECK=false; run on; DOH_ACTIVE_CHECK=true
 run status; has "no update since on: pending" "${out}" "list_loaded=pending"

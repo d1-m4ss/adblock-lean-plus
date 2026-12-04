@@ -156,9 +156,10 @@ list_loaded() {
 	local since
 	since="$(date -r "${MARK}" +%s 2>/dev/null)" || { echo pending; return; }
 	awk -v l="${LIST}" -v s="${since}" '
-		$1 == "run" { good = ($3 == 1) }
-		$1 == "list" && $7 == l && $3 >= s { st = $2 }
-		END { print (st == "" ? "pending" : !good ? "unknown" : st == "fail" ? "no" : "yes") }' \
+		$1 == "run" { good = ($3 == 1); rt = $2 }
+		$1 == "list" && $7 == l && $3 >= s { st = $2; at = $3 }
+		# a run that installed nothing new (old set kept; with STOP no run line at all) leaves it unknown
+		END { print (st == "" ? "pending" : !(good && rt >= at) ? "unknown" : st == "fail" ? "no" : "yes") }' \
 		"${CFG_DIR}/list-status" 2>/dev/null || echo pending
 }
 # did our list fail to download in the run started at $1?
