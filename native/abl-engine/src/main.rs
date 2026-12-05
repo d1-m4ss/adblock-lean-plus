@@ -154,7 +154,16 @@ fn cmd_mkindex(a: &[String]) {
     let Some(out) = a.get(2) else { usage() };
     let mut b = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut b);
-    let mut v: Vec<u64> = b.split(|&c| c == b'\n').filter(|l| !l.is_empty()).map(|l| index::key(l)).collect();
+    // lines: "name" or "B name" (block), "A name" (allow exception, as in typed lists)
+    let mut v: Vec<u64> = b
+        .split(|&c| c == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| match l {
+            [b'A', b' ', n @ ..] => index::key(n) | 1,
+            [b'B', b' ', n @ ..] => index::key(n),
+            n => index::key(n),
+        })
+        .collect();
     v.sort_unstable();
     v.dedup();
     if let Err(e) = index::write(out, 0, &v) {

@@ -103,6 +103,79 @@ fn main() {
             let p = |x: f64| lat[((lat.len() as f64 - 1.0) * x) as usize];
             println!("n={} fails={} p50={}us p90={}us p99={}us mean={}us", n, fails, p(0.5), p(0.9), p(0.99), lat.iter().sum::<u64>() / lat.len() as u64);
         }
+        Some("corpus") => {
+            // dnstool corpus <targetA> <targetB> <names file>: same question to both, compares rcode, answer count, first A record
+            let names = std::fs::read_to_string(&a[4]).unwrap();
+            let mk = |t: &str| {
+                let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+                s.connect(t).unwrap();
+                s.set_read_timeout(Some(Duration::from_millis(2000))).unwrap();
+                s
+            };
+            let (sa, sb) = (mk(&a[2]), mk(&a[3]));
+            let (mut n, mut diff, mut shown) = (0u64, 0u64, 0);
+            let mut hist: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+            let one = |s: &UdpSocket, name: &str| -> String {
+                let mut q = vec![0xab, 0xcd, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+                for l in name.split('.') {
+                    q.push(l.len() as u8);
+                    q.extend_from_slice(l.as_bytes());
+                }
+                q.extend_from_slice(&[0, 0, 1, 0, 1]);
+                s.send(&q).unwrap();
+                let mut r = [0u8; 2048];
+                match s.recv(&mut r) {
+                    Ok(k) if k >= 12 => {
+                        let an = u16::from_be_bytes([r[6], r[7]]);
+                        let tail = if an > 0 && k >= 4 { format!("{:?}", &r[k - 4..k]) } else { String::new() };
+                        format!("rcode={} an={} {}", r[3] & 0xf, an, tail)
+                    }
+                    _ => "timeout".into(),
+                }
+            };
+            for name in names.lines().filter(|l| !l.is_empty()) {
+                let (x, y) = (one(&sa, name), one(&sb, name));
+                n += 1;
+                *hist.entry(x.split(' ').next().unwrap_or("").to_string()).or_insert(0) += 1;
+                if x != y {
+                    diff += 1;
+                    if shown < 20 {
+                        println!("DIFF {}: A[{}] B[{}]", name, x, y);
+                        shown += 1;
+                    }
+                }
+            }
+            println!("filter answers by rcode: {:?}", hist);
+            println!("corpus queries={} different={}", n, diff);
+        }
+        Some("probe") => {
+            // dnstool probe <target> <name> <secs> <interval_ms> <want_rcode>: counts answers with another rcode and timeouts
+            let secs: u64 = a[4].parse().unwrap();
+            let iv: u64 = a[5].parse().unwrap();
+            let want: u8 = a[6].parse().unwrap();
+            let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+            s.connect(&a[2]).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(1000))).unwrap();
+            let mut q = vec![0x55, 0x66, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            for l in a[3].split('.') {
+                q.push(l.len() as u8);
+                q.extend_from_slice(l.as_bytes());
+            }
+            q.extend_from_slice(&[0, 0, 1, 0, 1]);
+            let (mut n, mut wrong, mut lost) = (0u64, 0u64, 0u64);
+            let end = Instant::now() + Duration::from_secs(secs);
+            let mut r = [0u8; 2048];
+            while Instant::now() < end {
+                s.send(&q).unwrap();
+                n += 1;
+                match s.recv(&mut r) {
+                    Ok(k) if k >= 12 => if r[3] & 0xf != want { wrong += 1 },
+                    _ => lost += 1,
+                }
+                std::thread::sleep(Duration::from_millis(iv));
+            }
+            println!("probe n={} wrong_rcode={} lost={}", n, wrong, lost);
+        }
         Some("trickle") => {
             // dnstool trickle <tcp target> <interval_ms>: one byte per interval until the server closes; prints "closed after N ms"
             let iv: u64 = a[3].parse().unwrap();
