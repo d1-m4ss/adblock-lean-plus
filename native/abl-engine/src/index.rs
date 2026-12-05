@@ -60,32 +60,58 @@ pub fn write(path: &str, flags: u32, keys: &[u64]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Verifies header, version, size and checksum; returns (flags, keys).
+fn fnv(mut h: u64, b: &[u8]) -> u64 {
+    for &c in b {
+        h ^= c as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Verifies header, version, size, checksum and ordering; returns (flags, keys). The file is read in chunks straight
+/// into the key vector, so the peak is the vector itself (no second copy of the file).
 pub fn read(path: &str) -> Result<(u32, Vec<u64>), String> {
-    let b = std::fs::read(path).map_err(|e| e.to_string())?;
-    if b.len() < HEADER || &b[..8] != MAGIC {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let flen = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut head = [0u8; HEADER];
+    if flen < HEADER as u64 || f.read_exact(&mut head).is_err() || &head[..8] != MAGIC {
         return Err("bad magic".into());
     }
-    let u32at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let u64at = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let u32at = |o: usize| u32::from_le_bytes(head[o..o + 4].try_into().unwrap());
+    let u64at = |o: usize| u64::from_le_bytes(head[o..o + 8].try_into().unwrap());
     if u32at(8) != VERSION || u64at(32) != HASH_ID {
         return Err("unsupported version or hash".into());
     }
     let n = u64at(16);
-    let body_len = (b.len() - HEADER) as u64;
+    let body_len = flen - HEADER as u64;
     if body_len % 8 != 0 || n != body_len / 8 {
         return Err("bad size".into());
     }
-    if full_checksum(&b[..HEADER], &b[HEADER..]) != u64at(24) {
-        return Err("bad checksum".into());
-    }
-    if u32at(12) & !FLAG_WHITELIST != 0 || b[40..HEADER].iter().any(|&x| x != 0) {
+    if u32at(12) & !FLAG_WHITELIST != 0 || head[40..HEADER].iter().any(|&x| x != 0) {
         return Err("unknown flags".into());
     }
-    let n = n as usize;
-    let keys: Vec<u64> = (0..n).map(|i| u64at(HEADER + i * 8)).collect();
-    if keys.windows(2).any(|w| w[0] >= w[1]) {
-        return Err("keys not sorted or not unique".into());
+    let mut h = fnv(fnv(0xcbf29ce484222325, &head[..24]), &head[32..HEADER]);
+    let mut keys: Vec<u64> = Vec::with_capacity(n as usize);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = body_len as usize;
+    let mut last = 0u64;
+    while left > 0 {
+        let take = left.min(buf.len());
+        f.read_exact(&mut buf[..take]).map_err(|e| e.to_string())?;
+        h = fnv(h, &buf[..take]);
+        for c in buf[..take].chunks_exact(8) {
+            let k = u64::from_le_bytes(c.try_into().unwrap());
+            if !keys.is_empty() && k <= last {
+                return Err("keys not sorted or not unique".into());
+            }
+            last = k;
+            keys.push(k);
+        }
+        left -= take;
+    }
+    if h != u64at(24) {
+        return Err("bad checksum".into());
     }
     Ok((u32at(12), keys))
 }

@@ -123,7 +123,8 @@ pub fn nxdomain(b: &[u8], q: &Query) -> Vec<u8> {
     o[10] = 0;
     o[11] = 0;
     if let Some(op) = q.opt {
-        opt_rr(&mut o, 1232, op.ttl & 0x00ff_ffff & 0x0000_8000);
+        let _ = op; // dnsmasq echoes udp 1232 and does not copy the DO bit (compared in the VM)
+        opt_rr(&mut o, 1232, 0);
         o[11] = 1;
     }
     o
@@ -157,14 +158,22 @@ pub fn null_answer(b: &[u8], q: &Query) -> Vec<u8> {
     o
 }
 
-/// (rcode, minimum TTL over answer/authority RRs, offsets of every TTL field) of a response; None if malformed
-pub fn response_info(b: &[u8]) -> Option<(u8, u32, Vec<usize>)> {
+pub struct RespInfo {
+    pub rcode: u8,
+    pub answers: usize,
+    pub min_ttl: u32,
+    pub neg_ttl: Option<u32>, // min(SOA TTL, SOA MINIMUM) for a negative answer (RFC 2308)
+    pub offs: Vec<usize>,     // offsets of every TTL field outside OPT
+}
+
+pub fn response_info(b: &[u8]) -> Option<RespInfo> {
     if b.len() < 12 || b[2] & 0x80 == 0 {
         return None;
     }
     let rcode = b[3] & 0xf;
     let qd = be16(b, 4)? as usize;
-    let rrs = be16(b, 6)? as usize + be16(b, 8)? as usize;
+    let an = be16(b, 6)? as usize;
+    let rrs = an + be16(b, 8)? as usize;
     let ar = be16(b, 10)? as usize;
     let mut i = 12;
     for _ in 0..qd {
@@ -172,27 +181,46 @@ pub fn response_info(b: &[u8]) -> Option<(u8, u32, Vec<usize>)> {
     }
     let mut min = u32::MAX;
     let mut offs = Vec::new();
-    let mut soa_min: Option<u32> = None;
+    let mut neg: Option<u32> = None;
     for k in 0..rrs + ar {
         i = skip_name(b, i)?;
         let t = be16(b, i)?;
         let ttl_off = i + 4;
         let ttl = u32::from_be_bytes([*b.get(ttl_off)?, *b.get(ttl_off + 1)?, *b.get(ttl_off + 2)?, *b.get(ttl_off + 3)?]);
         let rl = be16(b, i + 8)? as usize;
-        if t != T_OPT && k < rrs {
-            min = min.min(ttl);
-            offs.push(ttl_off);
-            if t == 6 {
-                soa_min = Some(ttl); // negative caching uses the SOA TTL (already min(SOA TTL, minimum) per RFC 2308)
-            }
-        }
-        i += 10 + rl;
-        if i > b.len() {
+        let end = i + 10 + rl;
+        if end > b.len() {
             return None;
         }
+        if t != T_OPT {
+            offs.push(ttl_off);
+        }
+        if t != T_OPT && k < rrs {
+            min = min.min(ttl);
+            if t == 6 && k >= an && rl >= 4 {
+                let m = u32::from_be_bytes([b[end - 4], b[end - 3], b[end - 2], b[end - 1]]);
+                neg = Some(neg.map_or(ttl.min(m), |x: u32| x.min(ttl.min(m))));
+            }
+        }
+        i = end;
     }
-    let _ = soa_min;
-    Some((rcode, if min == u32::MAX { 0 } else { min }, offs))
+    Some(RespInfo { rcode, answers: an, min_ttl: if min == u32::MAX { 0 } else { min }, neg_ttl: neg, offs })
+}
+
+/// does the question section of `resp` equal the one of the query (case-insensitive)?
+pub fn same_question(resp: &[u8], query: &[u8], qend: usize) -> bool {
+    if resp.len() < qend || be16(resp, 4) != Some(1) {
+        return false;
+    }
+    resp[12..qend].eq_ignore_ascii_case(&query[12..qend])
+}
+
+/// a response that does not fit the client's UDP size: header + question with TC set
+pub fn truncated(resp: &[u8], qend: usize) -> Vec<u8> {
+    let mut o = resp[..qend].to_vec();
+    o[2] |= 0x02;
+    o[6..12].copy_from_slice(&[0; 6]);
+    o
 }
 
 #[cfg(test)]
@@ -231,8 +259,7 @@ mod tests {
         assert_eq!(r[3] & 0xf, 3);
         assert_eq!(r[2] & 0x80, 0x80);
         assert_eq!(&r[6..10], &[0, 0, 0, 0]);
-        let (rc, _, _) = response_info(&r).unwrap();
-        assert_eq!(rc, 3);
+        assert_eq!(response_info(&r).unwrap().rcode, 3);
     }
     #[test]
     fn rejects_garbage() {
