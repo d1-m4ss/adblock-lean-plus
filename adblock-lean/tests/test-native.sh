@@ -154,5 +154,14 @@ gen2 one.test five.test; mv "${IDX}.new" "${IDX}"
 native_health 01; check "health detects a stale filter" "${?}" "1"
 native_drop_bk 01; check "drop_bk" "$(ls "${ABL_ENGINE_RUN}" | grep -c '\.bk$')" "0"
 
+# ---- 4. an unchanged dnsmasq file means no dnsmasq restart
+printf 'address=/x/#\n' > "${T}/inst.conf"; set_params 01 install_path="${T}/inst.conf"
+ABL_RUN_DIR="${T}/run"; mkdir -p "${ABL_RUN_DIR}"
+get_md5() { eval "${1}=\"\$(md5sum \"\${2}\" | cut -d' ' -f1)\""; }
+native_conf_unchanged 01; check "no note yet: changed" "${?}" "1"
+native_note_conf 01; native_conf_unchanged 01; check "same file after a successful update: unchanged" "${?}" "0"
+printf 'address=/y/#\n' > "${T}/inst.conf"; native_conf_unchanged 01; check "another file: changed" "${?}" "1"
+NATIVE_STATE=0; native_note_conf 01; native_conf_unchanged 01; check "engine not active: changed" "${?}" "1"; NATIVE_STATE=1
+
 [ "${fails}" = 0 ] && echo "PASS ${n}/${n}" || echo "FAIL ${fails}/${n}"
 [ "${fails}" = 0 ]

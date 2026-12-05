@@ -215,3 +215,22 @@ native_health()
 	case "${out}" in *NXDOMAIN*) return 0; esac
 	return 1
 }
+
+# The md5 of the dnsmasq file that dnsmasq runs with (tmpfs: gone after a reboot, then dnsmasq is restarted once).
+native_note_conf()
+{
+	local m
+	get_params "${1}" install_path
+	get_md5 m "${install_path}" && printf '%s\n' "${m}" > "${ABL_RUN_DIR}/native-conf-md5.${1}"
+}
+
+# True when the file installed now is the one dnsmasq was last started with by an update that passed all checks.
+native_conf_unchanged()
+{
+	local m old
+	native_active || return 1
+	get_params "${1}" install_path
+	get_md5 m "${install_path}" || return 1
+	read -r old < "${ABL_RUN_DIR}/native-conf-md5.${1}" 2>/dev/null || return 1
+	[ -n "${m}" ] && [ "${old}" = "${m}" ]
+}

@@ -2294,7 +2294,7 @@ try_install_blocksets()
 		dmsq_fail_ids \
 		active_ids checked_ok_ids extra_ids \
 		test_domains td_doms td_recs td_passed_ids \
-		boot_loaded_ids boot_skip inactive_ids \
+		boot_loaded_ids boot_skip inactive_ids native_keep_ids nk_rest \
 		\
 		dmsq_stop_ids \
 		\
@@ -2325,6 +2325,8 @@ try_install_blocksets()
 	do
 			# loaded by dnsmasq at its start already (early boot script): dnsmasq is left running
 			is_boot_loaded "${set_id}" && { add2list boot_loaded_ids "${set_id}"; continue; }
+			# native engine: the small dnsmasq file is the same as the one dnsmasq runs with; only the index changes
+			native_conf_unchanged "${set_id}" && { add2list native_keep_ids "${set_id}"; continue; }
 			get_params "${set_id}" run_state
 			case "${run_state}" in
 				3|4) ;;
@@ -2380,6 +2382,13 @@ try_install_blocksets()
 	then
 		boot_skip=1
 		log_msg -fb "${installed_ids}" "" "Blockset{} already loaded by dnsmasq at boot: checking it without restarting dnsmasq."
+	elif [ -n "${installed_ids}" ] && [ -z "${DMSQ_TOUCHED}" ] && subtract_a_from_b "${native_keep_ids}" "${installed_ids}" nk_rest && [ -z "${nk_rest}" ]
+	then
+		# native engine, same dnsmasq file as before: no restart, so no DNS gap; the checks below restart it if it is not so
+		boot_skip=1
+		dmsq_ok_ids="${installed_ids}"
+		set_params "${installed_ids}" run_state=2
+		log_msg -fb "${installed_ids}" "" "Native engine: the dnsmasq file is unchanged, dnsmasq is not restarted{}."
 	else
 		[ -n "${installed_ids}" ] && restart_dnsmasq 2 dmsq_ok_ids "${installed_ids}"
 	fi
@@ -2441,6 +2450,7 @@ try_install_blocksets()
 				continue
 			}
 			native_drop_bk "${set_id}"
+			native_note_conf "${set_id}"
 		fi
 
 		rm_bk "${set_id}"
