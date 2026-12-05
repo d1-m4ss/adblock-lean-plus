@@ -1,0 +1,11 @@
+||a$b.com^
+||c.com$important$important
+||d.com^$$important
+@@||e.com^$important,important
+||f.com^$dnsrewrite=nxdomain.
+||g.com^$dnsrewrite=nxdomain..
+@@||h.com^$dnsrewrite=nxdomain
+||i.com^$dnsrewrite=
+||j.com^$important$badfilter
+$important
+||$important

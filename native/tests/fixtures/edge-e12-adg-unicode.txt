@@ -1,0 +1,8 @@
+||Ka.com^
+||İx.com^
+||ä.com^
+||a.com^$İmportant
+||b.com^$Kimportant
+ä.com$badfilter
+Ä.com
+||c.com^$İMPORTANT

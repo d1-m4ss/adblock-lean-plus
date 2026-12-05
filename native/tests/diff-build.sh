@@ -3,7 +3,7 @@
 # usage: bash diff-build.sh <abl-process.sh> <abl-engine> <domains.txt>   (needs gawk, GNU sed, coreutils, bash)
 PROC="${1:?}"; ENG="${2:?}"; DOMS="${3:?}"
 T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
-AWK_CMD=gawk SORT_CMD=sort SED_CMD=sed
+AWK_CMD=gawk SORT_CMD=sort SED_CMD=${SED_CMD:-sed}
 proc_dir="${T}/proc"; merged_allow_f="${T}/merged_allow"; adg_keep_f="${T}/keep"; mkdir -p "${proc_dir}"
 for f in dedup_count_uniq rm_allow_domains whitelist_filter; do
 	${AWK_CMD} -v f="${f}" '$0 ~ "^\t" f "\\(\\)$" { on = 1 } on { print } on && /^\t}$/ { exit }' "${PROC}" > "${T}/${f}.sh"
@@ -19,7 +19,10 @@ printf 'com\n*.com\nzz-no-such.example\n*foo.example.com\nAB.invalid\n' >> "${T}
 head -n 30 "${T}/pick" | gawk -F. 'NF>2 {s=$2; for(i=3;i<=NF;i++) s=s "." $i; print s}' > "${T}/adg_allow1"
 tail -n 10 "${T}/pick" >> "${T}/adg_allow1"
 head -n 5 "${T}/pick" > "${T}/imp1"; sed -n 2p "${T}/adg_allow1" >> "${T}/imp1"
-sed -n '8,9p' "${T}/pick" | gawk -F. 'NF>2 {s=$2; for(i=3;i<=NF;i++) s=s "." $i; print s}' > "${T}/local_bl"; sed -n 12p "${T}/pick" >> "${T}/local_bl"; printf '*.Wild.Local.Example\n' >> "${T}/local_bl"
+# local blocklist: names with >= 3 labels (so that their parents are not TLD-only), one with a '*.' prefix and upper case
+gawk -F. 'NF>=3 && ++k<=6 { print $0; s=$2; for(i=3;i<=NF;i++) s=s "." $i; print "*." toupper(s) }' "${T}/pick" | sed -n '3,6p' > "${T}/local_bl"
+# AdGuard exceptions that the local blocklist must veto: its own names and parents
+sed -n '1p;3p' "${T}/local_bl" | sed 's/^\*\.//' | tr 'A-Z' 'a-z' >> "${T}/adg_allow1"
 printf 'a.test\nb.test\n' > "${T}/testdoms"
 n=0 fails=0
 chk() { n=$((n+1)); cmp -s "${2}" "${3}" && return 0; fails=$((fails+1)); echo "FAIL ${1}"; diff "${2}" "${3}" | head -5; }
@@ -45,7 +48,7 @@ for dedup in 1 0; do for wl in 0 1; do for al in 1 0; do
 	[ -f "${T}/ref.allow" ] || : > "${T}/ref.allow"
 	for i in 1 2 3; do if [ -n "${tag}" ]; then sed "/^\$/d;s/\$/ ${i}/" "${T}/p${i}"; else cat "${T}/p${i}"; fi; done |
 		${block_dedup_or_cat} | ${allow_filter_or_cat} | tee >(wc -w > "${proc_dir}/block_stats") > "${T}/ref.block"
-	sleep 0.3
+	sleep 1
 	[ -f "${proc_dir}/allow_stats" ] || echo 0 > "${proc_dir}/allow_stats"
 	"${ENG}" keys block < "${T}/ref.block" > "${T}/ref.k.block"
 	# allow entries enter the index unless a block entry has the same key
@@ -73,7 +76,7 @@ PY
 	cmp_stat() { echo $(cat "${1}" 2>/dev/null) > "${T}/a.s"; echo $(cat "${2}" 2>/dev/null) > "${T}/b.s"; chk "${label}: ${3}" "${T}/a.s" "${T}/b.s"; }
 	cmp_stat "${proc_dir}/block_stats" "${T}/np/block_stats" block_stats
 	cmp_stat "${proc_dir}/allow_stats" "${T}/np/allow_stats" allow_stats
-	if [ "${dedup}" = 1 ] && [ "${wl}" = 0 ]; then
+	if [ "${dedup}" = 1 ]; then
 		sort "${proc_dir}/uniq_stats" > "${T}/a.u" 2>/dev/null || : > "${T}/a.u"; sort "${T}/np/uniq_stats" > "${T}/b.u" 2>/dev/null || : > "${T}/b.u"
 		chk "${label}: uniq_stats" "${T}/a.u" "${T}/b.u"
 	fi

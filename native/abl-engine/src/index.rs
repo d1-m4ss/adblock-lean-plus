@@ -1,6 +1,6 @@
 //! Index file v1 and the name hash. Layout (little endian):
 //!   0  magic "ABLIDX1\0" (8)   8  version u32   12 flags u32 (bit0: whitelist mode = default deny)
-//!   16 count u64   24 checksum u64 (FNV-1a/64 over the key array bytes)   32 hash id u64   40..64 reserved (zero)
+//!   16 count u64   24 checksum u64 (FNV-1a/64 over header bytes 0..24 and 32..64, then the key array)   32 hash id u64   40..64 reserved (zero)
 //!   64 count x u64 keys, sorted ascending. key = hash & !1 | type (0 = block, 1 = allow exception).
 pub const MAGIC: &[u8; 8] = b"ABLIDX1\0";
 pub const VERSION: u32 = 1;
@@ -30,9 +30,9 @@ pub fn key(name: &[u8]) -> u64 {
     if k == 0 { 2 } else { k }
 }
 
-pub fn checksum(b: &[u8]) -> u64 {
+fn full_checksum(head: &[u8], body: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for &c in b {
+    for &c in head[..24].iter().chain(head[32..HEADER].iter()).chain(body.iter()) {
         h ^= c as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -49,9 +49,11 @@ pub fn write(path: &str, flags: u32, keys: &[u64]) -> std::io::Result<()> {
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&(keys.len() as u64).to_le_bytes());
-    out.extend_from_slice(&checksum(&body).to_le_bytes());
+    out.extend_from_slice(&[0u8; 8]); // checksum, filled below
     out.extend_from_slice(&HASH_ID.to_le_bytes());
     out.resize(HEADER, 0);
+    let sum = full_checksum(&out, &body);
+    out[24..32].copy_from_slice(&sum.to_le_bytes());
     out.extend_from_slice(&body);
     let tmp = format!("{}.tmp", path);
     std::fs::write(&tmp, &out)?;
@@ -69,13 +71,61 @@ pub fn read(path: &str) -> Result<(u32, Vec<u64>), String> {
     if u32at(8) != VERSION || u64at(32) != HASH_ID {
         return Err("unsupported version or hash".into());
     }
-    let n = u64at(16) as usize;
-    if b.len() != HEADER + n * 8 {
+    let n = u64at(16);
+    let body_len = (b.len() - HEADER) as u64;
+    if body_len % 8 != 0 || n != body_len / 8 {
         return Err("bad size".into());
     }
-    if checksum(&b[HEADER..]) != u64at(24) {
+    if full_checksum(&b[..HEADER], &b[HEADER..]) != u64at(24) {
         return Err("bad checksum".into());
     }
-    let keys = (0..n).map(|i| u64at(HEADER + i * 8)).collect();
+    if u32at(12) & !FLAG_WHITELIST != 0 || b[40..HEADER].iter().any(|&x| x != 0) {
+        return Err("unknown flags".into());
+    }
+    let n = n as usize;
+    let keys: Vec<u64> = (0..n).map(|i| u64at(HEADER + i * 8)).collect();
+    if keys.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("keys not sorted or not unique".into());
+    }
     Ok((u32at(12), keys))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tmp(n: &str) -> String { format!("{}/abl-idx-test-{}-{}", std::env::temp_dir().display(), std::process::id(), n) }
+    #[test]
+    fn roundtrip_and_corruption() {
+        let p = tmp("a");
+        let keys = vec![2u64, 4, 7, 100];
+        write(&p, 0, &keys).unwrap();
+        assert_eq!(read(&p).unwrap(), (0, keys.clone()));
+        let good = std::fs::read(&p).unwrap();
+        // every single-bit flip of the header and a sample of the body must be rejected, never panic
+        for byte in 0..good.len() {
+            for bit in 0..8 {
+                let mut b = good.clone();
+                b[byte] ^= 1 << bit;
+                std::fs::write(&p, &b).unwrap();
+                assert!(read(&p).is_err(), "flip byte {} bit {} accepted", byte, bit);
+            }
+        }
+        // truncated, empty, extended
+        for len in [0usize, 10, 63, 64, 70, good.len() - 1] {
+            std::fs::write(&p, &good[..len]).unwrap();
+            assert!(read(&p).is_err());
+        }
+        let mut ext = good.clone();
+        ext.extend_from_slice(&[0; 8]);
+        std::fs::write(&p, &ext).unwrap();
+        assert!(read(&p).is_err());
+        let _ = std::fs::remove_file(&p);
+    }
+    #[test]
+    fn unsorted_rejected() {
+        let p = tmp("b");
+        write(&p, 0, &[5, 3]).unwrap();
+        assert!(read(&p).is_err());
+        let _ = std::fs::remove_file(&p);
+    }
 }

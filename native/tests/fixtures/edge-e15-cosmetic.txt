@@ -1,0 +1,12 @@
+a.com#
+#a
+a#b#c
+a##
+a## x
+a#@#x
+a#$?#x
+a#%#	a
+ab#?#x y
+ a #@#x
+	a.com##x
+x.com #@#y

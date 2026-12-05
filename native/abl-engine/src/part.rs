@@ -54,11 +54,15 @@ pub fn sanitize(input: &[u8]) -> Lines {
         if matches!(s.first(), Some(b'!') | Some(b'[')) {
             continue;
         }
-        if let Some(h) = s.iter().position(|&c| c == b'#') {
+        if s.contains(&b'#') {
             if cosmetic(s) {
                 continue;
             }
-            s = &s[..h];
+            // s/#.*$//: GNU sed's `.` does not match an invalid UTF-8 byte, so the match starts at the first '#'
+            // whose rest is valid UTF-8
+            if let Some(h) = (0..s.len()).find(|&i| s[i] == b'#' && std::str::from_utf8(&s[i + 1..]).is_ok()) {
+                s = &s[..h];
+            }
         }
         let mut e = s.len();
         while e > 0 && is_sp(s[e - 1]) {
@@ -75,6 +79,10 @@ pub fn sanitize(input: &[u8]) -> Lines {
 }
 
 /// /^[^ \t#]*#[@$?%]*#[^ \t]/
+fn first_char_ok(b: &[u8]) -> bool {
+    (1..=4.min(b.len())).any(|n| std::str::from_utf8(&b[..n]).is_ok())
+}
+
 fn cosmetic(s: &[u8]) -> bool {
     let mut i = 0;
     while i < s.len() && !is_sp(s[i]) && s[i] != b'#' {
@@ -83,11 +91,14 @@ fn cosmetic(s: &[u8]) -> bool {
     if i >= s.len() || s[i] != b'#' {
         return false;
     }
+    if std::str::from_utf8(&s[..i]).is_err() {
+        return false; // [^ \t#]* does not match invalid bytes
+    }
     i += 1;
     while i < s.len() && matches!(s[i], b'@' | b'$' | b'?' | b'%') {
         i += 1;
     }
-    i + 1 < s.len() && s[i] == b'#' && !is_sp(s[i + 1])
+    i + 1 < s.len() && s[i] == b'#' && !is_sp(s[i + 1]) && first_char_ok(&s[i + 1..])
 }
 
 fn hosts_prefix(s: &[u8]) -> Option<usize> {
@@ -104,7 +115,7 @@ fn hosts_prefix(s: &[u8]) -> Option<usize> {
 fn is_host_name(n: &[u8]) -> bool {
     let mut labels = 0;
     for lab in n.split(|&c| c == b'.') {
-        if lab.is_empty() || lab.iter().any(|&c| is_sp(c)) {
+        if lab.is_empty() || lab.iter().any(|&c| is_sp(c)) || std::str::from_utf8(lab).is_err() {
             return false;
         }
         labels += 1;
@@ -289,7 +300,7 @@ pub fn conv_adguard(input: &Lines) -> AdgOut {
         .v
         .iter()
         .map(|l| {
-            let mut t: Vec<u8> = l.iter().map(|c| c.to_ascii_lowercase()).collect();
+            let mut t: Vec<u8> = lower_awk(l);
             if t.last() == Some(&b'\r') {
                 t.pop();
             }
@@ -297,7 +308,7 @@ pub fn conv_adguard(input: &Lines) -> AdgOut {
         })
         .collect();
     let two = lines.iter().any(|l| {
-        let s: Vec<u8> = l.iter().map(|c| c.to_ascii_lowercase()).collect();
+        let s: Vec<u8> = lower_awk(l);
         has_any(&s, b"$badfilter") || has_any(&s, b",badfilter") || has_any(&s, b"$important") || has_any(&s, b",important")
     });
     let mut bad: HashSet<Line> = HashSet::new();
@@ -305,6 +316,7 @@ pub fn conv_adguard(input: &Lines) -> AdgOut {
     let mut imp_out: Vec<Line> = Vec::new();
     if two {
         let mut imp_rule: Vec<(Line, Line)> = Vec::new();
+        let mut imp_seen: HashSet<Line> = HashSet::new();
         for l in &lines {
             if has_mod(l, b"badfilter") {
                 let mut t = l.clone();
@@ -318,7 +330,7 @@ pub fn conv_adguard(input: &Lines) -> AdgOut {
                 t = replace_first(&t, b"$badfilter,", b"$");
                 bad.insert(t);
             } else if let Some(r) = parse_rule(l) {
-                if !r.allow && r.imp {
+                if !r.allow && r.imp && imp_seen.insert(l.clone()) {
                     imp_rule.push((l.clone(), r.dom));
                 }
             }
@@ -361,6 +373,38 @@ pub fn conv_adguard(input: &Lines) -> AdgOut {
     AdgOut { block: Lines { v: block, last_nl: true }, allow, imp: imp_out, skipped }
 }
 
+/// gawk tolower() (musl, UTF-8 aware even with LANG unset; VERIFIED in openwrt/rootfs 25.12.6): per-character towlower,
+/// U+0130 -> 'i'; bytes that are not valid UTF-8 stay unchanged.
+fn lower_awk(l: &[u8]) -> Vec<u8> {
+    let mut o = Vec::with_capacity(l.len());
+    let mut rest = l;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(t) => {
+                push_lower(&mut o, t);
+                break;
+            }
+            Err(e) => {
+                let (ok, bad) = rest.split_at(e.valid_up_to());
+                push_lower(&mut o, std::str::from_utf8(ok).unwrap());
+                let n = e.error_len().unwrap_or(bad.len());
+                o.extend_from_slice(&bad[..n]);
+                rest = &bad[n..];
+            }
+        }
+    }
+    o
+}
+
+fn push_lower(o: &mut Vec<u8>, t: &str) {
+    let mut buf = [0u8; 4];
+    for c in t.chars() {
+        let mut it = c.to_lowercase();
+        let lc = if c == '\u{130}' { 'i' } else if it.len() == 1 { it.next().unwrap() } else { c };
+        o.extend_from_slice(lc.encode_utf8(&mut buf).as_bytes());
+    }
+}
+
 fn has_any(h: &[u8], n: &[u8]) -> bool {
     contains(h, n)
 }
@@ -371,10 +415,10 @@ fn fast_rule(l: &[u8]) -> bool {
 }
 
 /// ^[[:alnum:]-]+$|^(\*|[[:alnum:]_-]+)([.][[:alnum:]_-]+)+$
-/// [[:alnum:]] follows musl + GNU sed 4.9 (Alpine container): Unicode letters and digits match (UNVERIFIED on the router's sed).
+/// [[:alnum:]] follows musl + GNU sed 4.9 (Alpine container): alphabetic characters and ASCII digits match; the exact set of musl's iswalpha differs for some code points (UNVERIFIED on the router's sed).
 pub fn valid_entry(s: &[u8]) -> bool {
     let Ok(s) = std::str::from_utf8(s) else { return false };
-    let an = |c: char| c.is_alphanumeric();
+    let an = |c: char| c.is_alphabetic() || c.is_ascii_digit();
     if !s.is_empty() && s.chars().all(|c| an(c) || c == '-') {
         return true;
     }
@@ -411,6 +455,7 @@ pub struct PartResult {
     pub words: u64,
     pub bytes: u64,
     pub rogue: Option<Line>,
+    pub rogue_has_nl: bool,
     pub adg: Option<(Vec<Line>, Vec<Line>, u64)>,
 }
 
@@ -419,6 +464,12 @@ pub enum Format {
     Raw,
     Hosts,
     Adguard,
+}
+
+/// BusyBox `wc -w` (VERIFIED in openwrt/rootfs 25.12.6, busybox 1.37): words are separated by ASCII white space
+/// (space, \t, \n, \v, \f, \r); a run without a single printable ASCII character (0x21..0x7e) is not a word.
+pub fn wc_words(b: &[u8]) -> u64 {
+    b.split(|&c| is_ws(c)).filter(|w| w.iter().any(|&c| (0x21..=0x7e).contains(&c))).count() as u64
 }
 
 pub fn run(input: &[u8], fmt: Format, ipv4: bool) -> PartResult {
@@ -434,11 +485,13 @@ pub fn run(input: &[u8], fmt: Format, ipv4: bool) -> PartResult {
         }
     };
     let bytes_out = join_lines(&conv);
-    let words = bytes_out.split(|&c| is_ws(c)).filter(|w| !w.is_empty()).count() as u64;
+    let words = wc_words(&bytes_out);
     let bytes = bytes_out.len() as u64;
     let lowered = if ipv4 { conv } else { Lines { v: conv.v.iter().map(|l| l.to_ascii_lowercase()).collect(), last_nl: conv.last_nl } };
-    let rogue = lowered.v.iter().find(|l| if ipv4 { !valid_ipv4(l) } else { !valid_entry(l) }).cloned();
-    PartResult { out: join_lines(&lowered), words, bytes, rogue, adg }
+    let rpos = lowered.v.iter().position(|l| if ipv4 { !valid_ipv4(l) } else { !valid_entry(l) });
+    let rogue = rpos.map(|i| lowered.v[i].clone());
+    let rogue_has_nl = rpos.map_or(true, |i| i + 1 < lowered.v.len() || lowered.last_nl);
+    PartResult { out: join_lines(&lowered), words, bytes, rogue, rogue_has_nl, adg }
 }
 
 #[allow(dead_code)]

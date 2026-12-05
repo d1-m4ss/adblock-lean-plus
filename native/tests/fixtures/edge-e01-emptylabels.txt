@@ -1,0 +1,10 @@
+a..com
+.a.com
+a.com.
+..
+.
+*.
+*..a.com
+-
+_
+a.-.com

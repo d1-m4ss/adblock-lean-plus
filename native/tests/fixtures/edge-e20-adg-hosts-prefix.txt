@@ -1,0 +1,13 @@
+0.0.0.0 a.com^
+0.0.0.0	b.com
+::  c.com|
+0.0.0.0d.com
+:::: e.com
+127.0.0.1 f.com
+0.0.0.0 
+0.0.0.0 g.com h.com
+||1.2.3.4.com^
+||1.2.3^
+|localhost.x^
+localhostx.com
+||localhost^

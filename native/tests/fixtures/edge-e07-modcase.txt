@@ -1,0 +1,7 @@
+||a.com^$Important
+||b.com^$IMPORTANT,DNSREWRITE=REFUSED
+||c.com^$BadFilter
+||C.com^
+@@||D.COM^$Important
+||d.com^$important
+||e.com^$important,dnsrewrite=::

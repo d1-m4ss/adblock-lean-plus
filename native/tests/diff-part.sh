@@ -5,7 +5,7 @@
 # files and the number of skipped rules.
 PROC="${1:?abl-process.sh}"; ENG="${2:?abl-engine}"; shift 2
 T="$(mktemp -d)"; trap 'rm -rf "${T}"' EXIT
-SED_CMD=sed AWK_CMD=gawk SORT_CMD=sort ABL_TMP_DIR="${T}" index=t
+SED_CMD=${SED_CMD:-sed} AWK_CMD=gawk SORT_CMD=sort ABL_TMP_DIR="${T}" index=t
 adg_allow_file="${T}/r.allow" adg_imp_file="${T}/r.imp" adg_skip_file="${T}/r.skip"
 UTF8_BOM="$(printf '\357\273\277')"
 for f in sanitize_part conv_hosts_to_raw conv_adguard_to_raw
@@ -18,13 +18,16 @@ VAL_RE='^[[:alnum:]-]+$|^(\*|[[:alnum:]_-]+)([.][[:alnum:]_-]+)+$'
 IPV4_RE='^((25[0-5]|(2[0-4]|1[0-9]|[1-9]|)[0-9])\.){3}(25[0-5]|(2[0-4]|1[0-9]|[1-9]|)[0-9])$'
 n=0 fails=0
 ref() { # 1: file, 2: format, 3: ipv4 (0|1)
-	rm -f "${T}/r."* "${T}/ref.rogue"
+	rm -f "${T}/r."* "${T}/ref."*
 	local conv=cat re="${VAL_RE}" cc="tr A-Z a-z"
 	case "${2}" in hosts) conv=conv_hosts_to_raw ;; adguard) conv=conv_adguard_to_raw ;; esac
 	[ "${3}" = 1 ] && { re="${IPV4_RE}"; cc=cat; }
-	cat "${1}" | sanitize_part | ${conv} | tee >(wc -wc > "${T}/ref.stats") | ${cc} |
-		tee >(${SED_CMD} -nE "/${re}/d;p;:1 n;b1" > "${T}/ref.rogue"; :) > "${T}/ref.out"
-	sleep 0.2
+	# same stages as the pipeline in process_set_part; the two `tee >(...)` taps are run on saved copies of the stream
+	# (identical input, no timing races)
+	cat "${1}" | sanitize_part | ${conv} > "${T}/ref.conv"
+	wc -wc < "${T}/ref.conv" > "${T}/ref.stats"
+	${cc} < "${T}/ref.conv" > "${T}/ref.out"
+	${SED_CMD} -nE "/${re}/d;p;:1 n;b1" < "${T}/ref.out" > "${T}/ref.rogue"
 }
 new() {
 	rm -f "${T}/n."* "${T}/new.rogue"
@@ -51,7 +54,7 @@ for dir in "$@"; do for f in "${dir}"/*; do
 		cmp_one "${b}: first rogue element" "${T}/ref.rogue" "${T}/new.rogue"
 		if [ "${fmt}" = adguard ]; then
 			cmp_one "${b}: allow file" "${T}/r.allow" "${T}/n.allow"
-			sort "${T}/r.imp" 2>/dev/null > "${T}/r.imp.s"; sort "${T}/n.imp" 2>/dev/null > "${T}/n.imp.s"
+			sort -u "${T}/r.imp" 2>/dev/null > "${T}/r.imp.s"; sort -u "${T}/n.imp" 2>/dev/null > "${T}/n.imp.s"
 			cmp_one "${b}: important file (as a set)" "${T}/r.imp.s" "${T}/n.imp.s"
 			cmp_one "${b}: skipped count" "${T}/r.skip" "${T}/n.skip"
 		fi

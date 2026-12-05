@@ -15,10 +15,16 @@ pub struct Args {
     pub adg_allow: Vec<String>, // adguard exception files of the block parts
 }
 
+/// awk `$1`: fields are separated by blanks and tabs only (a CR or FF stays in the field)
 fn first_token(l: &[u8]) -> &[u8] {
-    let s = l.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(l.len());
-    let e = l[s..].iter().position(|c| c.is_ascii_whitespace()).map_or(l.len(), |p| s + p);
+    let is = |c: &u8| *c == b' ' || *c == b'\t';
+    let s = l.iter().position(|c| !is(c)).unwrap_or(l.len());
+    let e = l[s..].iter().position(is).map_or(l.len(), |p| s + p);
     &l[s..e]
+}
+
+fn words(l: &[u8]) -> u64 {
+    crate::part::wc_words(l)
 }
 
 fn lines(path: &str) -> Result<Vec<Vec<u8>>, String> {
@@ -99,7 +105,7 @@ pub fn run(a: &Args) -> Result<Stats, String> {
         part_allow.sort();
         part_allow.dedup();
     }
-    let allow_cnt: u64 = part_allow.iter().map(|l| l.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty()).count() as u64).sum();
+    let allow_cnt: u64 = part_allow.iter().map(|l| words(l)).sum();
     let mut allow_exact: HashSet<u64> = HashSet::new();
     let mut allow_wild: HashSet<u64> = HashSet::new();
     let mut allow_wl: HashSet<u64> = HashSet::new(); // whitelist_filter(): every line that does not start with '*'
@@ -186,22 +192,8 @@ pub fn run(a: &Args) -> Result<Stats, String> {
             if drop {
                 continue;
             }
-            block_cnt += 1;
+            block_cnt += words(&l);
             block_keys.push(k);
-        }
-    }
-    // 3. statistics files
-    let w = |name: &str, s: String| std::fs::write(format!("{}/{}", a.proc_dir, name), s).map_err(|e| e.to_string());
-    w("allow_stats", format!("{}\n", allow_cnt))?;
-    w("block_stats", format!("{}\n", block_cnt))?;
-    if a.dedup {
-        let mut per: std::collections::BTreeMap<u32, u64> = Default::default();
-        for (_, p) in &uniq {
-            *per.entry(*p).or_default() += 1;
-        }
-        let s: String = per.iter().map(|(p, c)| format!("{} {}\n", p, c)).collect();
-        if !s.is_empty() {
-            w("uniq_stats", s)?;
         }
     }
     // 4. index: block keys (type 0), allow exceptions (type 1); a block entry wins over an allow entry of the same name
@@ -219,6 +211,21 @@ pub fn run(a: &Args) -> Result<Stats, String> {
     keys.sort_unstable();
     keys.dedup();
     index::write(&a.out, if a.whitelist { index::FLAG_WHITELIST } else { 0 }, &keys).map_err(|e| e.to_string())?;
+    // 3. statistics files
+    let w = |name: &str, s: String| std::fs::write(format!("{}/{}", a.proc_dir, name), s).map_err(|e| e.to_string());
+    w("allow_stats", format!("{}\n", allow_cnt))?;
+    w("block_stats", format!("{}\n", block_cnt))?;
+    if a.dedup {
+        let mut per: std::collections::BTreeMap<u32, u64> = Default::default();
+        for (_, p) in &uniq {
+            *per.entry(*p).or_default() += 1;
+        }
+        let s: String = per.iter().map(|(p, c)| format!("{} {}\n", p, c)).collect();
+        if !s.is_empty() {
+            w("uniq_stats", s)?;
+        }
+    }
+
     Ok(Stats { allow_cnt, block_cnt, entries: keys.len() })
 }
 

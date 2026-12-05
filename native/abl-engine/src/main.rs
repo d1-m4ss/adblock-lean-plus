@@ -68,7 +68,10 @@ fn main() {
         std::fs::write(&stats, format!("{} {}\n", r.words, r.bytes))?;
         if let (Some(p), Some(x)) = (&rogue, &r.rogue) {
             let mut b = x.clone();
-            b.push(b'\n');
+            // sed prints the element with the newline state of the input line: none for a last line without one
+            if r.rogue_has_nl {
+                b.push(b'\n');
+            }
             std::fs::write(p, b)?;
         }
         if let Some((al, im, sk)) = &r.adg {
