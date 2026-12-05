@@ -51,15 +51,18 @@ impl Idx {
                 return Verdict::Block;
             }
             // `*.d` blocks the strict subdomains of d only, never d itself
+            let mut wk = 0;
             if start > 0 && self.flags & index::FLAG_WILDCARD != 0 {
                 let mut w = Vec::with_capacity(suf.len() + 2);
                 w.extend_from_slice(b"*.");
                 w.extend_from_slice(suf);
-                if self.keys.binary_search(&index::key(&w)).is_ok() {
+                wk = index::key(&w);
+                if self.keys.binary_search(&wk).is_ok() {
                     return Verdict::Block;
                 }
             }
-            if self.keys.binary_search(&(k | 1)).is_ok() {
+            // an exception `*.d` (server=/*.d/#) allows the strict subdomains of d, like a block `*.d` blocks them
+            if self.keys.binary_search(&(k | 1)).is_ok() || (wk != 0 && self.keys.binary_search(&(wk | 1)).is_ok()) {
                 return Verdict::Allow;
             }
             match suf.iter().position(|&c| c == b'.') {
@@ -916,11 +919,8 @@ fn start_term_watch(st: &Arc<State>) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(200));
         if TERM.load(Relaxed) {
             // an index being opened is finished first (and its marker removed): SIGTERM is not a crash
-            let mut waited = 0;
-            while LOADING.load(Relaxed) && waited < 600 {
-                std::thread::sleep(Duration::from_millis(100));
-                waited += 1;
-            }
+            // (the lock is kept until exit: no new load can start in between)
+            let _g = st.reload_lock.lock();
             if let (Some(s), false) = (&st.stats, st.cfg.state.is_empty()) {
                 let tmp = format!("{}.tmp", st.cfg.state);
                 if std::fs::write(&tmp, s.dump_state(now_secs())).is_ok() {
@@ -1402,6 +1402,18 @@ mod tests {
         assert_eq!(i.verdict(b"sub.blk.test"), Verdict::Allow);
         assert_eq!(i.verdict(b"deep.sub.blk.test"), Verdict::Allow);
         assert_eq!(i.verdict(b"other.blk.test"), Verdict::Block);
+        // an exception `*.ok.test` inside a blocked `test`-less zone: strict subdomains only
+        let mut k2 = vec![index::key(b"zone.test"), index::key(b"*.ok.zone.test") | 1];
+        k2.sort();
+        let w = Idx { flags: index::FLAG_WILDCARD, keys: k2, sum: 0 };
+        assert_eq!(w.verdict(b"ok.zone.test"), Verdict::Block, "the exception covers strict subdomains only");
+        assert_eq!(w.verdict(b"x.ok.zone.test"), Verdict::Allow);
+        assert_eq!(w.verdict(b"other.zone.test"), Verdict::Block);
+        let mut k3 = vec![index::key(b"*.ok.test") | 1];
+        k3.sort();
+        let wl = Idx { flags: index::FLAG_WILDCARD | index::FLAG_WHITELIST, keys: k3, sum: 0 };
+        assert_eq!(wl.verdict(b"x.ok.test"), Verdict::Allow, "whitelist mode: *.d lets the subdomains through");
+        assert_eq!(wl.verdict(b"ok.test"), Verdict::Block);
         // without the flag the literal key is never probed
         let j = Idx { flags: 0, keys: i.keys.clone(), sum: 0 };
         assert_eq!(j.verdict(b"a.wild.test"), Verdict::Unlisted);

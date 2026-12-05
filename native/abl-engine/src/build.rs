@@ -216,6 +216,7 @@ pub fn run(a: &Args) -> Result<Stats, String> {
     }
     keys.sort_unstable();
     keys.dedup();
+    wild |= part_allow.iter().any(|l| first_token(l).starts_with(b"*."));
     let flags = if a.whitelist { index::FLAG_WHITELIST } else { 0 } | if wild { index::FLAG_WILDCARD } else { 0 };
     index::write(&a.out, flags, &keys).map_err(|e| e.to_string())?;
     // 3. statistics files

@@ -37,6 +37,7 @@ start_service() {
 	procd_set_param command "${BIN}" serve --listen 127.0.0.1:5359 --index "${idx}" --upstreams-file "${UPS}" \
 		--cache 4096 --stats "${stats:-off}" --control "${RUN}/ctl.sock" --state "${RUN}/state" --marker "${RUN}/opening" \
 		--leases /tmp/dhcp.leases ${pf}
+	procd_set_param term_timeout 15 # a started load of the index is finished first
 	procd_set_param respawn 3600 1 0
 	procd_set_param stderr 1
 	[ -n "${user}" ] && procd_set_param user "${user}"
