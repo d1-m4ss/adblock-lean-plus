@@ -132,6 +132,7 @@ export ABL_GEN_FILES="${ABL_SERVICE_PATH}
 	ABL_LIB_FILES="${ABL_LIB_DIR}/abl-lib.sh
 		${ABL_LIB_DIR}/abl-process.sh
 		${ABL_LIB_DIR}/abl-manage.sh
+		${ABL_LIB_DIR}/abl-native.sh
 		${ABL_LIB_DIR}/abl-scheduler.sh" \
 	ABL_EXTRA_FILES="" \
 	ABL_EXEC_FILES="${ABL_SERVICE_PATH}" \
@@ -2870,6 +2871,8 @@ do_start()
 		do
 			local bl_pr="blockset file from backup{}"
 			get_params "${set_id}" bk_path bk_cnt final_compr_to_file install_path
+			# native engine: the index that was in service before this run goes back (nothing to do when it was not replaced)
+			native_active && native_restore "${set_id}" >/dev/null 2>&1
 			if use_kept_flash_file "${set_id}"
 			then
 				log_msg -fb "${set_id}" "" "Using the previous blockset file{}, still on flash."

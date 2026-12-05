@@ -2365,6 +2365,9 @@ try_install_blocksets()
 			EOF
 		done
 
+		# native engine: the index goes into service together with the conf file (the previous one is kept until the checks pass)
+		native_active && ! native_swap_in "${set_id}" && { inst_failed "${set_id}"; continue; }
+
 		set_params "${set_id}" \
 			cur_md5 \
 			cur_path="${install_path}" \
@@ -2427,15 +2430,34 @@ try_install_blocksets()
 			continue
 		fi
 
+		# native engine: the filter must run this very index and block through dnsmasq, which a test domain answered by
+		# dnsmasq itself does not show
+		if native_active
+		then
+			native_health "${set_id}" ||
+			{
+				reg_fail -fb "${set_id}" "Native engine check failed{}: the filter does not block through dnsmasq."
+				inst_failed "${set_id}"
+				continue
+			}
+			native_drop_bk "${set_id}"
+		fi
+
 		rm_bk "${set_id}"
 
 		set_params "${set_id}" run_state=0
 
 		# remember the conf-script of a checked persistent blockset for the early boot script
+		# (not for the native engine: that file alone, without the index and the filter, is not a blockset)
 		local bcs_path bcs_md5 bcs_in_cd bcs_dirs
 		get_params "${set_id}" bcs_path=cur_path bcs_md5=cur_md5 bcs_in_cd=install_in_cd bcs_dirs=conf_dirs
-		update_boot_cs "${set_id}" "${bcs_path}" "${bcs_md5}" "${bcs_in_cd}" "${bcs_dirs}" ||
-			log_msg -warn -fb "${set_id}" "Failed to save the conf-script for the early boot script{}."
+		if native_active
+		then
+			rm -f "${ABL_CFG_DIR:?}/boot-cs.${set_id}"
+		else
+			update_boot_cs "${set_id}" "${bcs_path}" "${bcs_md5}" "${bcs_in_cd}" "${bcs_dirs}" ||
+				log_msg -warn -fb "${set_id}" "Failed to save the conf-script for the early boot script{}."
+		fi
 
 		add2list "${try_inst_ok_ids_out_var}" "${set_id}"
 	done

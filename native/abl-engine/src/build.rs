@@ -13,6 +13,7 @@ pub struct Args {
     pub block: Vec<(String, String, Option<String>)>, // part index, file, adg important file
     pub allow: Vec<(String, String)>,
     pub adg_allow: Vec<String>, // adguard exception files of the block parts
+    pub canary: Option<String>, // a name that is always blocked (not counted): lets the update check the whole chain
 }
 
 /// awk `$1`: fields are separated by blanks and tabs only (a CR or FF stays in the field)
@@ -200,6 +201,9 @@ pub fn run(a: &Args) -> Result<Stats, String> {
     }
     // 4. index: block keys (type 0), allow exceptions (type 1); a block entry wins over an allow entry of the same name
     let mut keys: Vec<u64> = block_keys;
+    if let Some(c) = &a.canary {
+        keys.push(index::key(c.to_ascii_lowercase().as_bytes()));
+    }
     keys.sort_unstable();
     keys.dedup();
     let blocks: HashSet<u64> = keys.iter().copied().collect();

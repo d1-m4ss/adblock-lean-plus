@@ -111,7 +111,7 @@ fn main() {
 //   --block IDX:FILE[:IMPFILE] ... --allow IDX:FILE ... --adg-allow FILE ...
 fn cmd_build(a: &[String]) {
     let mut b = build::Args { out: String::new(), proc_dir: String::new(), dedup: false, whitelist: false, test_domains: vec![],
-        local_blocklist: None, block: vec![], allow: vec![], adg_allow: vec![] };
+        local_blocklist: None, block: vec![], allow: vec![], adg_allow: vec![], canary: None };
     let mut i = 2;
     while i < a.len() {
         let v = a.get(i + 1).cloned().unwrap_or_default();
@@ -134,6 +134,7 @@ fn cmd_build(a: &[String]) {
                 b.allow.push((p[0].to_string(), p[1].to_string()));
                 i += 2
             }
+            "--canary" => { b.canary = Some(v); i += 2 }
             "--adg-allow" => { b.adg_allow.push(v); i += 2 }
             _ => usage(),
         }

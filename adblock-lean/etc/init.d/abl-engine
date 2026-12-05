@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+# adblock-lean-plus: native DNS filter (abl-engine serve). Starts before dnsmasq (S19): dnsmasq's only upstream is this filter.
+# Without the binary there is no filter, so the dnsmasq 'server' list is put back first (see 'native revert').
+START=18
+STOP=89
+USE_PROCD=1
+
+BIN=/usr/libexec/adblock-lean/abl-engine
+PTR=/etc/adblock-lean/native-index
+UPS=/etc/adblock-lean/upstreams.conf
+RUN=/var/run/abl-engine
+
+start_service() {
+	if ! [ -x "${BIN}" ] || ! "${BIN}" --version >/dev/null 2>&1
+	then
+		logger -t abl-engine -p user.err "binary ${BIN} is missing: restoring the dnsmasq upstreams"
+		[ -x /usr/lib/adblock-lean/abl-native-revert.sh ] && sh /usr/lib/adblock-lean/abl-native-revert.sh
+		return 1
+	fi
+	local idx
+	read -r idx 2>/dev/null < "${PTR}"
+	[ -n "${idx}" ] || { logger -t abl-engine -p user.warn "no index path in ${PTR}: nothing to filter yet"; idx=/nonexistent; }
+	[ -s "${UPS}" ] || { logger -t abl-engine -p user.err "no upstreams in ${UPS}"; return 1; }
+
+	mkdir -p "${RUN}"
+	local user=
+	if id abl-engine >/dev/null 2>&1; then user=abl-engine; chown abl-engine "${RUN}"; fi
+	chmod 0750 "${RUN}"
+
+	procd_open_instance
+	procd_set_param command "${BIN}" serve --listen 127.0.0.1:5359 --index "${idx}" --upstreams-file "${UPS}" \
+		--cache 4096 --stats counts --control "${RUN}/ctl.sock" --state "${RUN}/state" --marker "${RUN}/opening" \
+		--leases /tmp/dhcp.leases
+	procd_set_param respawn 3600 1 0
+	procd_set_param stderr 1
+	[ -n "${user}" ] && procd_set_param user "${user}"
+	procd_close_instance
+}

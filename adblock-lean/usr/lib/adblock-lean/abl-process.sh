@@ -1650,6 +1650,19 @@ gen_blockset()
 	esac
 
 
+	# Native engine: the index replaces the sorted/packed dnsmasq text; out_f becomes a small dnsmasq file
+	if native_active
+	then
+		native_gen_blockset 2>"${ERR_F}" ||
+			{
+				reg_fail "Failed to build the index for the native engine."
+				errors="$(cat "${ERR_F}" 2>/dev/null | ${SED_CMD} '/^$/d')"
+				rm -f "${out_f}" "${ERR_F}"
+				[ -n "${errors}" ] && log_msg "STDERR output:${_NL_}${errors}"
+				return 1
+			}
+		rm -f "${ERR_F}" "${merged_allow_f}"
+	else
 	# Blockset generation pipeline
 	{
 		{
@@ -1717,6 +1730,7 @@ gen_blockset()
 		}
 
 	rm -f "${ERR_F}" "${merged_allow_f}"
+	fi # native_active
 
 	if [ -f "${proc_dir}/abl-too-big.tmp" ]
 	then

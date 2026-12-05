@@ -1,0 +1,181 @@
+# shellcheck shell=sh disable=SC2154,SC2034,SC3043
+# adblock-lean-plus: glue for the native engine (abl-engine). Sourced with the other libraries.
+# Everything here is inert unless the option engine="native" is set AND native_active succeeds; the dnsmasq path
+# (engine="dnsmasq", the default) does not call anything from this file except the cheap native_active test.
+
+ABL_ENGINE_BIN="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
+ABL_ENGINE_PORT=5359
+ABL_ENGINE_RUN="${ABL_ENGINE_RUN:-/var/run/abl-engine}"
+ABL_ENGINE_SOCK="${ABL_ENGINE_RUN}/ctl.sock"
+ABL_ENGINE_INDEX_PTR="${ABL_ENGINE_INDEX_PTR:-/etc/adblock-lean/native-index}" # one line: path of the live index (read by the init script)
+ABL_ENGINE_UPSTREAMS="${ABL_ENGINE_UPSTREAMS:-/etc/adblock-lean/upstreams.conf}" # one 127.0.0.1:port per line (filter upstreams)
+ABL_ENGINE_UCI_SAVED="${ABL_ENGINE_UCI_SAVED:-/etc/adblock-lean/uci-servers.saved}" # dnsmasq 'server' list as it was before apply
+ABL_ENGINE_INIT="${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}"
+NATIVE_STATE=   # '' not checked yet, 1 active, 0 not active
+
+# Prints why the native engine can not be used and returns 1; returns 0 when every condition is met.
+# Conditions (STAGE5-DESIGN.md): option set, binary runs, exactly one blockset and one dnsmasq instance, no other resolver in
+# dnsmasq (noresolv), https-dns-proxy does not rewrite the server list, and the dnsmasq 'server' list is the filter alone.
+native_unusable_reason()
+{
+	[ "${engine:-dnsmasq}" = native ] || { echo "engine is not 'native'"; return 1; }
+	[ -x "${ABL_ENGINE_BIN}" ] && "${ABL_ENGINE_BIN}" --version >/dev/null 2>&1 || { echo "binary '${ABL_ENGINE_BIN}' is missing or does not run"; return 1; }
+	local ids="${SET_IDS}"
+	case "${ids# }" in ''|*" "*) echo "native engine supports exactly one blockset (found: '${ids}')"; return 1; esac
+	local inst
+	get_params "${ids# }" inst=dmsq_instances
+	case "${inst# }" in ''|*" "*) echo "native engine supports exactly one dnsmasq instance (found: '${inst}')"; return 1; esac
+	command -v uci >/dev/null 2>&1 || { echo "uci not found"; return 1; }
+	[ "$(uci -q show dhcp | grep -c '=dnsmasq$')" = 1 ] || { echo "native engine needs exactly one dnsmasq section in /etc/config/dhcp"; return 1; }
+	[ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = 1 ] || { echo "dnsmasq option noresolv is not 1: the ISP resolvers would bypass the filter"; return 1; }
+	case "$(uci -q get https-dns-proxy.config.dnsmasq_config_update)" in ''|-) ;; *) echo "https-dns-proxy.config.dnsmasq_config_update is not '-': it would rewrite the server list"; return 1; esac
+	local servers
+	servers="$(uci -q get dhcp.@dnsmasq[0].server)"
+	[ "${servers}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "dnsmasq 'server' list is not the filter alone ('${servers}'): run 'native apply' (guarded)"; return 1; }
+	:
+}
+
+# Cached for one run. Logs the reason once when the option is native but the engine can not be used.
+native_active()
+{
+	[ -n "${NATIVE_STATE}" ] && { [ "${NATIVE_STATE}" = 1 ]; return; }
+	[ "${engine:-dnsmasq}" = native ] || { NATIVE_STATE=0; return 1; }
+	local why
+	if why="$(native_unusable_reason)"
+	then
+		NATIVE_STATE=1
+	else
+		NATIVE_STATE=0
+		log_msg -yellow "engine=native is not used: ${why}. Using the dnsmasq engine."
+	fi
+	[ "${NATIVE_STATE}" = 1 ]
+}
+
+# 1: set ID; prints the directory where this set's index lives (next to the persistent blockset when there is one)
+native_index_dir()
+{
+	local persist_mode persist_dir
+	get_params "${1}" persist_mode persist_dir
+	case "${persist_mode}" in
+		manual|managed) [ -d "${persist_dir}" ] && { printf '%s\n' "${persist_dir}"; return; }
+	esac
+	printf '%s\n' "${ABL_ENGINE_RUN}"
+}
+
+native_index_path() { local d; d="$(native_index_dir "${1}")" && printf '%s/abl-index.%s\n' "${d%/}" "${1}"; }
+
+# Used inside gen_blockset(), instead of the sort/pack pipeline. It reads gen_blockset's locals (shell dynamic scope).
+# Writes: ${out_f} (small dnsmasq file: ipv4 'bogus-nxdomain', test domain), the index at <index>.new, and the statistics
+# files in ${proc_dir} exactly as the shell pipeline would (allow_stats, block_stats, uniq_stats, ipv4_block_stats).
+native_gen_blockset()
+{
+	local index args='' first=1 idx_new idx_dir
+	idx_dir="$(native_index_dir "${set_id}")" && try_mkdir -p "${idx_dir}" || return 1
+	idx_new="${idx_dir%/}/abl-index.${set_id}.new"
+	rm -f "${idx_new}"
+
+	for index in ${block_indexes}
+	do
+		print_set_parts "${index}" > "${proc_dir}/b_${index}" || return 1
+		args="${args} --block ${index}:${proc_dir}/b_${index}${first:+:${adg_keep_f}}"
+		first=
+	done
+	[ "${deduplication}" = 1 ] && args="${args} --dedup"
+	[ "${whitelist_mode}" = 1 ] && args="${args} --whitelist"
+	[ "${use_allowlist}" = 1 ] && [ -s "${merged_allow_f}" ] && args="${args} --allow 0:${merged_allow_f}"
+	# shellcheck disable=SC2086
+	"${ABL_ENGINE_BIN}" build --canary "${set_id}-nat-${ABL_TEST_DOM_BASE}" --out "${idx_new}" --proc-dir "${proc_dir}" ${args} || { rm -f "${idx_new}"; return 1; }
+	rm -f "${proc_dir}"/b_*
+	"${ABL_ENGINE_BIN}" sum "${idx_new}" >/dev/null || { rm -f "${idx_new}"; return 1; }
+
+	{
+		if [ -n "${use_ipv4_blocklist}" ]
+		then
+			print_set_parts "${ipv4_block_indexes}" |
+			${dedup_cmd_or_cat} |
+			tee >(wc -w > "${proc_dir}/ipv4_block_stats") |
+			${SED_CMD} 's/^/bogus-nxdomain=/' || exit 1
+		fi
+		# answered by dnsmasq itself: proves that the file was loaded; the filter is checked by native_health
+		printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
+	} | ${final_compr_or_cat_stdout} > "${out_f}"
+}
+
+# 1: set ID. True when the set is handled by the native engine in this run.
+native_set() { native_active; }
+
+# Starts the filter when it does not run; waits (max 10 s) for its control socket.
+native_service_ensure()
+{
+	local i=0
+	[ -S "${ABL_ENGINE_SOCK}" ] && return 0
+	[ -x "${ABL_ENGINE_INIT}" ] || { reg_fail "native engine: init script ${ABL_ENGINE_INIT} is missing."; return 1; }
+	"${ABL_ENGINE_INIT}" start >/dev/null 2>&1
+	while [ ${i} -lt 40 ]
+	do
+		[ -S "${ABL_ENGINE_SOCK}" ] && return 0
+		sleep 1 2>/dev/null || :
+		i=$((i+1))
+	done
+	reg_fail "native engine: the filter did not start."
+	return 1
+}
+
+# 1: file; writes the live index path for the init script (atomically)
+native_set_ptr()
+{
+	printf '%s\n' "${1}" > "${ABL_ENGINE_INDEX_PTR}.tmp" && mv -f "${ABL_ENGINE_INDEX_PTR}.tmp" "${ABL_ENGINE_INDEX_PTR}"
+}
+
+# 1: set ID. Puts the index built by native_gen_blockset in service; the previous one stays as <index>.bk until
+# native_drop_bk (success) or native_restore (failure). Without a new file nothing changes.
+native_swap_in()
+{
+	local idx sum
+	idx="$(native_index_path "${1}")" || return 1
+	[ -f "${idx}.new" ] || return 0
+	"${ABL_ENGINE_BIN}" sum "${idx}.new" >/dev/null || { reg_fail "native engine: the new index does not verify."; rm -f "${idx}.new"; return 1; }
+	# the first swap of a run keeps the index that was in service; a retry must not replace it with a bad one
+	[ -f "${idx}" ] && [ ! -e "${idx}.bk" ] && { ln -f "${idx}" "${idx}.bk" 2>/dev/null || cp -p "${idx}" "${idx}.bk" || return 1; }
+	chmod 0644 "${idx}.new"
+	mv -f "${idx}.new" "${idx}" || return 1
+	native_set_ptr "${idx}" || return 1
+	native_service_ensure || return 1
+	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
+	"${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" reload "${sum}" >/dev/null || { reg_fail "native engine: the filter did not load the new index."; return 1; }
+	:
+}
+
+# 1: set ID. The previous index back into service (the update failed after native_swap_in).
+native_restore()
+{
+	local idx sum
+	idx="$(native_index_path "${1}")" || return 1
+	rm -f "${idx}.new"
+	[ -f "${idx}.bk" ] || return 1
+	mv -f "${idx}.bk" "${idx}" || return 1
+	[ -S "${ABL_ENGINE_SOCK}" ] || return 0
+	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
+	"${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" reload "${sum}" >/dev/null
+}
+
+native_drop_bk() { local idx; idx="$(native_index_path "${1}")" && rm -f "${idx}.bk" "${idx}.new"; }
+
+# 1: set ID. The filter runs the index that is on disk, and a name that only the index blocks is blocked through dnsmasq.
+native_health()
+{
+	local idx sum want="${1}-nat-${ABL_TEST_DOM_BASE}" status ns instance ns_ips port out
+	idx="$(native_index_path "${1}")" || return 1
+	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
+	status="$("${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" status 2>/dev/null)" || return 1
+	case "${status}" in *"sha=${sum}"*) ;; *) return 1; esac
+	get_params "${1}" instance=dmsq_instances
+	instance="${instance%% *}"
+	eval "ns_ips=\"\${NS__${instance}}\""
+	ns=127.0.0.1 port=53
+	for ns in ${ns_ips:-127.0.0.1}; do break; done
+	case "${ns}" in *"#"*) port="${ns##*"#"}"; ns="${ns%"#${port}"}"; esac
+	out="$(${NSLOOKUP_CMD:?} -port="${port}" -timeout=2 -retry=1 "${want}" "${ns}" 2>&1)"
+	case "${out}" in *NXDOMAIN*) return 0; esac
+	return 1
+}

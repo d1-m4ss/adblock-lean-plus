@@ -1017,6 +1017,10 @@ print_def_cfg_global()
 	# Helps to free up memory during blockset generation - 'auto' or enable (1) or disable (0)
 	unload_blockset_before_update="auto" @ auto|0|1
 
+	# Engine which applies the blocklists: 'dnsmasq' (blockset file loaded by dnsmasq) or 'native' (compact index and a
+	# small DNS filter, Flint 2 only, needs the abl-engine binary; falls back to 'dnsmasq' when its conditions are not met)
+	engine="dnsmasq" @ dnsmasq|native
+
 	# Start delay in seconds when service is started from system boot
 	boot_start_delay_s="30" @ uint
 
