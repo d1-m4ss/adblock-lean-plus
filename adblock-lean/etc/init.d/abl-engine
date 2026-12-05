@@ -23,6 +23,9 @@ start_service() {
 	[ -n "${idx}" ] || { logger -t abl-engine -p user.warn "no index path in ${PTR}: nothing to filter yet"; idx=/nonexistent; }
 	[ -s "${UPS}" ] || { logger -t abl-engine -p user.err "no upstreams in ${UPS}"; return 1; }
 
+	# statistics: the mode set by abl-stats.sh (counts, log) or off
+	local stats
+	stats="$(sed -n 's/^mode=\(counts\|log\)$/\1/p' /etc/adblock-lean/stats 2>/dev/null)"
 	mkdir -p "${RUN}"
 	local user=
 	if id abl-engine >/dev/null 2>&1; then user=abl-engine; chown abl-engine "${RUN}"; fi
@@ -30,7 +33,7 @@ start_service() {
 
 	procd_open_instance
 	procd_set_param command "${BIN}" serve --listen 127.0.0.1:5359 --index "${idx}" --upstreams-file "${UPS}" \
-		--cache 4096 --stats counts --control "${RUN}/ctl.sock" --state "${RUN}/state" --marker "${RUN}/opening" \
+		--cache 4096 --stats "${stats:-off}" --control "${RUN}/ctl.sock" --state "${RUN}/state" --marker "${RUN}/opening" \
 		--leases /tmp/dhcp.leases
 	procd_set_param respawn 3600 1 0
 	procd_set_param stderr 1

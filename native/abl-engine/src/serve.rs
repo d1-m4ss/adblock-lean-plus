@@ -116,6 +116,7 @@ pub struct State {
     cache: Mutex<Cache>,
     pub ctr: Counters,
     tcp_conns: AtomicUsize,
+    paused: std::sync::atomic::AtomicBool, // `pause`: everything is forwarded; `reload` (a new index) ends it
     stats: Option<Stats>,
     index_note: Mutex<&'static str>, // current | prev | empty
     reload_lock: Mutex<()>, // one index load at a time (the poll thread and `reload`)
@@ -279,6 +280,7 @@ impl State {
             cache: Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new(), cap, bytes: 0 }),
             ctr: Counters::default(),
             tcp_conns: AtomicUsize::new(0),
+            paused: std::sync::atomic::AtomicBool::new(false),
             stats,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU16::new(std::process::id() as u16),
@@ -417,7 +419,7 @@ impl State {
                 return Err(Some(dns::null_answer(pkt, &q)));
             }
         }
-        if idx.verdict(&q.qname) == Verdict::Block {
+        if !self.paused.load(Relaxed) && idx.verdict(&q.qname) == Verdict::Block {
             self.ctr.blocked.fetch_add(1, Relaxed);
             self.rec(&q, Res::Blocked);
             return Err(Some(dns::nxdomain(pkt, &q)));
@@ -690,6 +692,7 @@ fn reload_index(st: &State) -> Result<(u64, usize), String> {
             *st.idx.write().unwrap() = Some(Arc::new(i));
             *st.index_note.lock().unwrap() = "current";
             *st.seen.lock().unwrap() = seen;
+            st.paused.store(false, Relaxed);
             Ok(out)
         }
         Err(e) => {
@@ -824,9 +827,12 @@ fn control_reply(st: &State, line: &str) -> String {
                 Err(e) => format!("ERROR: {}\n", e),
             }
         }
+        ["pause"] => { st.paused.store(true, Relaxed); return "ok paused\n".into(); }
+        ["resume"] => { st.paused.store(false, Relaxed); return "ok\n".into(); }
         ["status"] if st.stats.is_none() => {
             let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
-            return format!("mode=off\nindex={}\nkeys={}\nsha={:016x}\npath={}\n", *st.index_note.lock().unwrap(), keys, sha(st), st.cfg.index);
+            // the keys the LuCI backend reads, with no statistics kept
+            return format!("mode=off\nloaded=0\nstopped=\nswitching=0\ndata_kb=0\nlog_kb=0\nlost=0\nsegs=0\nsince=\nindex={}\nkeys={}\nsha={:016x}\npath={}\npaused={}\n", *st.index_note.lock().unwrap(), keys, sha(st), st.cfg.index, st.paused.load(Relaxed) as u8);
         }
         _ => {}
     }
@@ -844,7 +850,7 @@ fn control_reply(st: &State, line: &str) -> String {
             let (bytes, since, _) = stats.usage();
             let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
             format!(
-                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\nsha={:016x}\npath={}\n",
+                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\nsha={:016x}\npath={}\npaused={}\n",
                 st.cfg.stats.as_deref().unwrap_or("off"),
                 bytes / 1024,
                 bytes / 1024,
@@ -857,10 +863,11 @@ fn control_reply(st: &State, line: &str) -> String {
                 st.ctr.forwarded.load(Relaxed),
                 st.ctr.failed.load(Relaxed),
                 sha(st),
-                st.cfg.index
+                st.cfg.index,
+                st.paused.load(Relaxed) as u8
             )
         }
-        _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status | reload [sha]\n".into(),
+        _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status | reload [sha] | pause | resume\n".into(),
     }
 }
 
@@ -869,6 +876,8 @@ fn start_control(st: &Arc<State>) -> Result<(), String> {
     let Some(path) = st.cfg.control.clone() else { return Ok(()) };
     let _ = std::fs::remove_file(&path);
     let l = UnixListener::bind(&path).map_err(|e| format!("control socket {}: {}", path, e))?;
+    // the directory is 0750; the socket itself is for the owner and the group only
+    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)); }
     let st = st.clone();
     std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
         for c in l.incoming().flatten() {
@@ -1423,5 +1432,23 @@ mod tests {
         std::fs::write(&path, b"garbage").unwrap();
         assert!(control_reply(&st, "reload").starts_with("ERROR"), "a broken file is refused");
         assert!(control_reply(&st, "status").contains("keys=2"), "and the old index stays");
+    }
+
+    #[test]
+    fn pause_forwards_everything_until_a_reload() {
+        let path = format!("{}/abl-serve-pause-{}", std::env::temp_dir().display(), std::process::id());
+        index::write(&path, 0, &[index::key(b"blocked.example")]).unwrap();
+        let st = State::new(Config { index: path.clone(), upstreams: vec!["127.0.0.1:9".parse().unwrap()], workers: 1, ..Default::default() }).unwrap();
+        let q = query("blocked.example", false);
+        assert_eq!(st.handle(&q, false).unwrap()[3] & 0xf, 3);
+        assert!(control_reply(&st, "pause").starts_with("ok"));
+        assert!(control_reply(&st, "status").contains("paused=1"));
+        assert!(st.handle(&q, false).is_none() || st.handle(&q, false).map_or(true, |r| r[3] & 0xf != 3), "paused: not blocked");
+        assert!(control_reply(&st, "reload").starts_with("ok"));
+        assert!(control_reply(&st, "status").contains("paused=0"));
+        assert_eq!(st.handle(&q, false).unwrap()[3] & 0xf, 3);
+        control_reply(&st, "pause");
+        control_reply(&st, "resume");
+        assert_eq!(st.handle(&q, false).unwrap()[3] & 0xf, 3);
     }
 }

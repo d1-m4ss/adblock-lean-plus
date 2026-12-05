@@ -333,6 +333,38 @@ summary() {
 		END { for (h in sum) print h, int(sum[h] / k[h] + .5) }' "${D}/upstream.hist" 2>/dev/null | sort -n | sed 's/^/upstream_hour /'
 }
 
+## native engine: the statistics are kept by the filter (abl-engine), not by a collector reading dnsmasq's query log.
+# Active while the dnsmasq change of the native engine is applied (the saved upstream list exists).
+ENGINE_BIN="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
+ENGINE_SOCK="${ABL_ENGINE_SOCK:-/var/run/abl-engine/ctl.sock}"
+ENGINE_INIT="${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}"
+native() { [ -f "${CFG_DIR}/uci-servers.saved" ]; }
+ctl() { "${ENGINE_BIN}" ctl "${ENGINE_SOCK}" "$@"; }
+# the mode lives in the same file as without the engine; the filter reads it when it starts (init script)
+native_on() {
+	case "$1" in counts|log) ;; *) die "mode must be counts or log" ;; esac
+	mkdir -p "${CFG_DIR}" && echo "mode=$1" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"
+	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
+	say "statistics on ($1)"
+}
+native_off() {
+	rm -f "${MODE_FILE}"
+	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
+	say "statistics off"
+}
+if native; then
+	case "$1" in
+		status) ctl status || { echo "mode=$(mode)"; echo "loaded=0"; } ;;
+		on) native_on "$2" ;;
+		off) native_off ;;
+		run|boot|unload|once|idle) : ;; # no collector: nothing to run
+		page) ctl page "$2" "$3" ${4:+"$4"} ;;
+		summary) ctl summary ;;
+		*) echo "usage: abl-stats.sh status | on counts|log | off | page all|blocked|allowed <n> [search] | summary"; exit 1 ;;
+	esac
+	exit $?
+fi
+
 case "$1" in
 	status) status ;;
 	on) on "$2" ;;
