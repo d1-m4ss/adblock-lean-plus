@@ -194,7 +194,7 @@ fn cmd_dump(a: &[String]) {
 
 // abl-engine serve --listen 127.0.0.1:5359 --index F --upstream 127.0.0.1:5053 [--upstream ...] [--cache N] [--test-domain D] [--workers N]
 fn cmd_serve(a: &[String]) {
-    let mut c = serve::Config { listen: "127.0.0.1:5359".into(), index: String::new(), upstreams: vec![], cache_size: 4096, test_domain: None, workers: 4, stats: None, control: None, state: "/tmp/abl-stats.state".into(), leases: "/tmp/dhcp.leases".into(), marker: "/tmp/abl-engine.opening".into() };
+    let mut c = serve::Config { listen: "127.0.0.1:5359".into(), index: String::new(), upstreams: vec![], cache_size: 4096, test_domain: None, workers: 4, stats: None, control: None, state: "/tmp/abl-stats.state".into(), leases: "/tmp/dhcp.leases".into(), marker: "/tmp/abl-engine.opening".into(), pause_file: String::new() };
     let mut i = 2;
     while i < a.len() {
         let v = a.get(i + 1).cloned().unwrap_or_default();
@@ -217,6 +217,7 @@ fn cmd_serve(a: &[String]) {
             "--state" => c.state = v,
             "--leases" => c.leases = v,
             "--marker" => c.marker = v,
+            "--pause-file" => c.pause_file = v,
             "--workers" => c.workers = v.parse().unwrap_or_else(|_| usage()),
             _ => usage(),
         }

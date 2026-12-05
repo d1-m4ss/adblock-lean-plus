@@ -341,13 +341,20 @@ ENGINE_INIT="${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}"
 native() { [ -f "${CFG_DIR}/uci-servers.saved" ]; }
 ctl() { "${ENGINE_BIN}" ctl "${ENGINE_SOCK}" "$@"; }
 # the mode lives in the same file as without the engine; the filter reads it when it starts (init script)
+# the dnsmasq query log of the collector must not stay on (nobody rotates it): off, and its service with it
+native_cleanup() {
+	! unload_conf || { ${RUNNING} && ${RESTART}; }
+	rm -f "${RUN}"/abl-q.*
+}
 native_on() {
 	case "$1" in counts|log) ;; *) die "mode must be counts or log" ;; esac
+	native_cleanup; ${SVC} disable >/dev/null 2>&1
 	mkdir -p "${CFG_DIR}" && echo "mode=$1" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"
 	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
 	say "statistics on ($1)"
 }
 native_off() {
+	native_cleanup; ${SVC} disable >/dev/null 2>&1
 	rm -f "${MODE_FILE}"
 	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
 	say "statistics off"
@@ -357,7 +364,9 @@ if native; then
 		status) ctl status || { echo "mode=$(mode)"; echo "loaded=0"; } ;;
 		on) native_on "$2" ;;
 		off) native_off ;;
-		run|boot|unload|once|idle) : ;; # no collector: nothing to run
+		boot|unload) native_cleanup ;; # a collector from before the engine: its query log goes off
+		run) native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1 & sleep 30 ;; # no collector (the service ends itself)
+		once|idle) : ;;
 		page) ctl page "$2" "$3" ${4:+"$4"} ;;
 		summary) ctl summary ;;
 		*) echo "usage: abl-stats.sh status | on counts|log | off | page all|blocked|allowed <n> [search] | summary"; exit 1 ;;

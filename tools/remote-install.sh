@@ -516,6 +516,18 @@ cp "$STAGE/adblock-lean/etc/init.d/abl-engine" /etc/init.d/abl-engine.new && chm
 NATIVE_AUTO=0
 [ "$NATIVE" = 1 ] || { [ "$UPGRADE" = 1 ] && [ -x /usr/libexec/adblock-lean/abl-engine ] && { NATIVE=1; NATIVE_AUTO=1; }; }
 ndie() { if [ "$NATIVE_AUTO" = 1 ]; then say "  WARNING: $*; the engine binary was not updated"; else die "$*"; fi; }
+fix_native_user() {
+	# the user the filter runs as (no shell, no home): its own uid, never one that exists (453 is dnsmasq's on OpenWrt)
+	if id abl-engine >/dev/null 2>&1 && [ "$(id -u abl-engine)" = "$(id -u dnsmasq 2>/dev/null || echo x)" ]; then
+		sed -i '/^abl-engine:/d' /etc/passwd /etc/group
+	fi
+	if ! id abl-engine >/dev/null 2>&1; then
+		uid=460
+		while awk -F: -v u="$uid" '$3 == u { f = 1 } END { exit !f }' /etc/passwd /etc/group; do uid=$((uid + 1)); done
+		echo "abl-engine:x:$uid:$uid:abl-engine:/var/run/abl-engine:/bin/false" >> /etc/passwd
+		echo "abl-engine:x:$uid:" >> /etc/group
+	fi
+}
 install_native() {
 	step "native engine (abl-engine)"
 	[ "$(uname -m)" = aarch64 ] || { ndie "--native: the engine is built for aarch64 (GL-MT6000 Flint 2); this router is $(uname -m)"; return 1; }
@@ -538,23 +550,16 @@ install_native() {
 	[ "$have" = "$want" ] || { rm -f "$bin_new"; ndie "SHA256 of the engine does not match (expected $want, got $have)"; return 1; }
 	chmod 755 "$bin_new" && "$bin_new" --version >/dev/null 2>&1 || { rm -f "$bin_new"; ndie "the engine binary does not run on this router"; return 1; }
 	mv -f "$bin_new" /usr/libexec/adblock-lean/abl-engine || { ndie "can not install the engine"; return 1; }
-	# the user the filter runs as (no shell, no home): its own uid, never one that exists (453 is dnsmasq's on OpenWrt)
-	if id abl-engine >/dev/null 2>&1 && [ "$(id -u abl-engine)" = "$(id -u dnsmasq 2>/dev/null || echo x)" ]; then
-		sed -i '/^abl-engine:/d' /etc/passwd /etc/group
-	fi
-	if ! id abl-engine >/dev/null 2>&1; then
-		uid=460
-		while awk -F: -v u="$uid" '$3 == u { f = 1 } END { exit !f }' /etc/passwd /etc/group; do uid=$((uid + 1)); done
-		echo "abl-engine:x:$uid:$uid:abl-engine:/var/run/abl-engine:/bin/false" >> /etc/passwd
-		echo "abl-engine:x:$uid:" >> /etc/group
-	fi
-	# a running filter must run the new binary
-	if [ -S /var/run/abl-engine/ctl.sock ] && [ -f "$CFG/uci-servers.saved" ]; then /etc/init.d/abl-engine restart >/dev/null 2>&1; fi
 	/etc/init.d/abl-engine enable >/dev/null 2>&1
 	say "  abl-engine $(/usr/libexec/adblock-lean/abl-engine --version): installed, init script enabled (S18)"
 	say "  the engine is OFF until you set engine=\"native\" and apply the DNS change (README: Native engine); nothing about DNS changed now"
 }
 [ "$NATIVE" = 1 ] && { install_native || [ "$NATIVE_AUTO" = 1 ]; }
+if [ -x /usr/libexec/adblock-lean/abl-engine ]; then
+	fix_native_user
+	# a running filter must run the new binary, under the right user
+	if [ -S /var/run/abl-engine/ctl.sock ] && [ -f "$CFG/uci-servers.saved" ]; then /etc/init.d/abl-engine restart >/dev/null 2>&1; fi
+fi
 # the update and uninstall commands; replaced with a rename, as the update command may be the one running
 for c in get.sh:adblock-lean-plus-update uninstall.sh:adblock-lean-plus-uninstall; do
 	t=/usr/sbin/${c#*:}

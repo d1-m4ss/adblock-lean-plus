@@ -3283,6 +3283,9 @@ pause_resume()
 	shift
 	init_act "${CUR_ACT}" || exit 1
 
+	# native engine: pausing is the filter forwarding everything (no-op without the native engine applied)
+	case "${cmd}" in pause) native_pause ;; resume) native_resume ;; esac
+
 	local \
 		set_ids \
 		ok_ids \

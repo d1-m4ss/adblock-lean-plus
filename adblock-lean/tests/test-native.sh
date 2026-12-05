@@ -104,6 +104,10 @@ check "uniq_stats lists unique counts" "$(sort "${T}/proc/uniq_stats" | tr '\n' 
 check "dnsmasq file has the test domain" "$(grep -c "^address=/01-${ABL_TEST_DOM_BASE}/#\$" "${T}/out.conf")" "1"
 check "dnsmasq file: no server line (the upstream is in uci)" "$(grep -c '^server=' "${T}/out.conf")" "0"
 check "dnsmasq file: no cache, client subnet for the filter" "$(grep -c '^cache-size=0$\|^add-subnet=32,128$' "${T}/out.conf")" "2"
+mkdir -p /var/etc; printf 'cache-size=1000\nno-resolv\n' > /var/etc/dnsmasq.conf.test
+native_conf_has cache-size; check "own cache-size in dnsmasq's config is seen" "${?}" "0"
+native_conf_has add-subnet; check "no add-subnet there" "${?}" "1"
+rm -f /var/etc/dnsmasq.conf.test
 gen 1; check "whitelist gen rv" "${?}" "0"
 check "whitelist: unlisted name blocked by default" "$(chk zzz.test)" "blocked"
 
@@ -146,6 +150,9 @@ check "no .bk left after restore" "$([ -e "${IDX}.bk" ] && echo left || echo gon
 ABL_ENGINE_UCI_SAVED="${T}/saved"; : > "${ABL_ENGINE_UCI_SAVED}"
 native_pause; check "pause rv" "${?}" "0"
 check "paused: one.test is not blocked" "$(nb "$(blocked one.test)")" "not-blocked"
+check "pause file made" "$([ -e "$(native_pause_file)" ] && echo yes)" "yes"
+native_resume; check "pause file removed" "$([ -e "$(native_pause_file)" ] && echo yes || echo no)" "no"
+native_pause; : # again for the check below
 native_resume; check "resume: blocked again" "$(blocked one.test)" "blocked"
 native_pause; gen2 one.test; native_swap_in 01
 check "a swap ends the pause" "$(blocked one.test)" "blocked"

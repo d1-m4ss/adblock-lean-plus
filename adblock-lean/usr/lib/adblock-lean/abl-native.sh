@@ -120,7 +120,9 @@ native_gen_blockset()
 		fi
 		# the filter caches and answers for the clients: dnsmasq caches nothing and tells the filter who asks (EDNS client
 		# subnet, which the filter takes for its statistics and never forwards)
-		printf '%s\n' "cache-size=0" "add-subnet=32,128"
+		# only where dnsmasq's own config does not set them: a second cache-size / add-subnet stops dnsmasq from starting
+		native_conf_has cache-size || printf '%s\n' "cache-size=0"
+		native_conf_has add-subnet || native_ext_domain_server || printf '%s\n' "add-subnet=32,128"
 		# answered by dnsmasq itself: proves that the file was loaded; the filter is checked by native_health
 		printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
 	} | ${final_compr_or_cat_stdout} > "${out_f}"
@@ -245,7 +247,33 @@ native_conf_unchanged()
 	[ -n "${m}" ] && [ "${old}" = "${m}" ]
 }
 
-# stop / pause: the filter forwards everything (its index stays, the next start or resume brings blocking back)
-native_applied() { [ -f "${ABL_ENGINE_UCI_SAVED}" ] && [ -S "${ABL_ENGINE_SOCK}" ] && [ -x "${ABL_ENGINE_BIN}" ]; }
-native_pause() { native_applied && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" pause >/dev/null 2>&1; }
-native_resume() { native_applied && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" resume >/dev/null 2>&1; :; }
+# a domain-specific server (/domain/ip) that is not on loopback: add-subnet would send the client's address to it
+native_ext_domain_server() {
+	local e
+	set -f
+	for e in $(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null); do
+		case "${e}" in /*/127.*|/*/::1*|/*/\#|/*/) ;; /*) set +f; return 0 ;; esac
+	done
+	set +f
+	return 1
+}
+# dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size)
+native_conf_has() {
+	( set +f; grep -qsE "^${1}(=|\$)" /var/etc/dnsmasq.conf.* /etc/dnsmasq.conf 2>/dev/null ) && return 0
+	[ "${1}" = cache-size ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null)" ] && return 0
+	return 1
+}
+# stop / pause: the filter forwards everything. A file made by root says so (it survives a restart of the filter, which
+# cannot write there); the filter's index stays, resume or the next index swap brings blocking back
+native_pause_file() { echo "${ABL_ENGINE_IDXDIR}/paused"; }
+native_applied() { [ -f "${ABL_ENGINE_UCI_SAVED}" ] && [ -x "${ABL_ENGINE_BIN}" ]; }
+native_pause() {
+	native_applied || return 1
+	mkdir -p "${ABL_ENGINE_IDXDIR}" && : > "$(native_pause_file)" || return 1
+	[ -S "${ABL_ENGINE_SOCK}" ] && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" pause >/dev/null 2>&1
+}
+native_resume() {
+	rm -f "$(native_pause_file)"
+	native_applied && [ -S "${ABL_ENGINE_SOCK}" ] && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" resume >/dev/null 2>&1
+	:
+}

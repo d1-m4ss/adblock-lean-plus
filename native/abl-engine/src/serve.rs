@@ -23,6 +23,7 @@ pub struct Config {
     pub control: Option<String>, // unix socket for `abl-engine stats`
     pub state: String, // hourly counters survive a SIGTERM here
     pub leases: String, // dnsmasq leases file: client names
+    pub pause_file: String, // exists (made by root): the filter forwards everything, also after a restart; empty: none
     pub marker: String, // "opening an index" marker (tmpfs); empty: none
 }
 
@@ -259,6 +260,7 @@ fn client_limit(q: &Query) -> usize {
 
 impl State {
     pub fn new(cfg: Config) -> Result<Arc<State>, String> {
+        let start_paused = !cfg.pause_file.is_empty() && std::path::Path::new(&cfg.pause_file).exists();
         let (idx, seen, note) = open_index(&cfg);
         let ups = cfg.upstreams.iter().map(|a| Upstream { addr: *a, ewma_us: AtomicU64::new(1000) }).collect();
         let cap = cfg.cache_size;
@@ -280,7 +282,7 @@ impl State {
             cache: Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new(), cap, bytes: 0 }),
             ctr: Counters::default(),
             tcp_conns: AtomicUsize::new(0),
-            paused: std::sync::atomic::AtomicBool::new(false),
+            paused: std::sync::atomic::AtomicBool::new(start_paused),
             stats,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU16::new(std::process::id() as u16),
@@ -692,7 +694,7 @@ fn reload_index(st: &State) -> Result<(u64, usize), String> {
             *st.idx.write().unwrap() = Some(Arc::new(i));
             *st.index_note.lock().unwrap() = "current";
             *st.seen.lock().unwrap() = seen;
-            st.paused.store(false, Relaxed);
+            st.paused.store(!st.cfg.pause_file.is_empty() && std::path::Path::new(&st.cfg.pause_file).exists(), Relaxed);
             Ok(out)
         }
         Err(e) => {
