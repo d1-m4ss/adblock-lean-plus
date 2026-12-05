@@ -29,6 +29,7 @@ pub struct Config {
 pub struct Idx {
     pub flags: u32,
     pub keys: Vec<u64>,
+    pub sum: u64, // checksum of the file this index came from (0: none)
 }
 
 #[derive(PartialEq, Debug)]
@@ -117,6 +118,7 @@ pub struct State {
     tcp_conns: AtomicUsize,
     stats: Option<Stats>,
     index_note: Mutex<&'static str>, // current | prev | empty
+    reload_lock: Mutex<()>, // one index load at a time (the poll thread and `reload`)
     seen: Mutex<Option<(SystemTime, u64)>>, // (mtime, size) of the index file that was last looked at
     pending: Mutex<HashMap<u16, Pending>>,
     next_id: AtomicU16,
@@ -229,7 +231,7 @@ fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
         put("skip-all");
     }
     eprintln!("abl-engine serve: WARNING no usable index: starting with an EMPTY index, nothing is blocked until a valid one appears");
-    (Idx { flags: 0, keys: vec![] }, seen, "empty")
+    (Idx { flags: 0, keys: vec![], sum: 0 }, seen, "empty")
 }
 
 /// mtime (seconds) and size of a file: what a marker is about
@@ -241,8 +243,8 @@ fn sig(path: &str) -> String {
 }
 
 fn load_index(path: &str) -> Result<Idx, String> {
-    let (flags, keys) = index::read(path)?;
-    Ok(Idx { flags, keys })
+    let (flags, sum, keys) = index::read_sum(path)?;
+    Ok(Idx { flags, keys, sum })
 }
 
 fn ckey(q: &Query) -> CKey {
@@ -272,6 +274,7 @@ impl State {
             idx: RwLock::new(Some(Arc::new(idx))),
             seen: Mutex::new(seen),
             index_note: Mutex::new(note),
+            reload_lock: Mutex::new(()),
             ups,
             cache: Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new(), cap, bytes: 0 }),
             ctr: Counters::default(),
@@ -665,6 +668,37 @@ fn mtime(p: &str) -> Option<(SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// Loads the index file now and swaps it in; a file that does not verify leaves the running index alone.
+/// Returns (checksum, keys).
+fn reload_index(st: &State) -> Result<(u64, usize), String> {
+    let _g = st.reload_lock.lock().unwrap();
+    let m = &st.cfg.marker;
+    LOADING.store(true, Relaxed);
+    if !m.is_empty() {
+        let _ = std::fs::write(m, format!("opening {}", sig(&st.cfg.index)));
+    }
+    let seen = mtime(&st.cfg.index);
+    let r = load_index(&st.cfg.index);
+    if !m.is_empty() {
+        let _ = std::fs::remove_file(m);
+    }
+    LOADING.store(false, Relaxed);
+    match r {
+        Ok(i) => {
+            eprintln!("abl-engine serve: index reloaded, {} keys", i.keys.len());
+            let out = (i.sum, i.keys.len());
+            *st.idx.write().unwrap() = Some(Arc::new(i));
+            *st.index_note.lock().unwrap() = "current";
+            *st.seen.lock().unwrap() = seen;
+            Ok(out)
+        }
+        Err(e) => {
+            eprintln!("abl-engine serve: new index rejected ({}), keeping the old one", e);
+            Err(e)
+        }
+    }
+}
+
 pub fn run(cfg: Config) -> Result<(), String> {
     install_term_handler(); // before an index is opened: a SIGTERM then waits until the open is over
     let listen = cfg.listen.clone();
@@ -683,24 +717,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 std::thread::sleep(Duration::from_secs(2));
                 let now = mtime(&st.cfg.index);
                 if now.is_some() && now != last {
-                    let m = &st.cfg.marker;
-                    LOADING.store(true, Relaxed);
-                    if !m.is_empty() {
-                        let _ = std::fs::write(m, format!("opening {}", sig(&st.cfg.index)));
-                    }
-                    let r = load_index(&st.cfg.index);
-                    if !m.is_empty() {
-                        let _ = std::fs::remove_file(m);
-                    }
-                    LOADING.store(false, Relaxed);
-                    match r {
-                        Ok(i) => {
-                            eprintln!("abl-engine serve: index reloaded, {} keys", i.keys.len());
-                            *st.idx.write().unwrap() = Some(Arc::new(i));
-                            *st.index_note.lock().unwrap() = "current";
-                        }
-                        Err(e) => eprintln!("abl-engine serve: new index rejected ({}), keeping the old one", e),
-                    }
+                    let _ = reload_index(&st); // a broken file is reported and the old index stays
                     last = now; // once per file version
                 }
             }
@@ -794,6 +811,25 @@ fn leases(path: &str) -> HashMap<String, String> {
 
 /// one line in, the text of `abl-stats.sh summary|page` out
 fn control_reply(st: &State, line: &str) -> String {
+    let w0: Vec<&str> = line.split_whitespace().collect();
+    let sha = |st: &State| st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.sum)).unwrap_or(0);
+    match w0.as_slice() {
+        // synchronous: the answer says which index is in use now (the update checks it against the file it installed)
+        ["reload"] | ["reload", _] => {
+            return match reload_index(st) {
+                Ok((sum, keys)) => match w0.get(1) {
+                    Some(want) if *want != format!("{:016x}", sum) => format!("ERROR: loaded {:016x}, expected {}\n", sum, want),
+                    _ => format!("ok {:016x} {}\n", sum, keys),
+                },
+                Err(e) => format!("ERROR: {}\n", e),
+            }
+        }
+        ["status"] if st.stats.is_none() => {
+            let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
+            return format!("mode=off\nindex={}\nkeys={}\nsha={:016x}\n", *st.index_note.lock().unwrap(), keys, sha(st));
+        }
+        _ => {}
+    }
     let Some(stats) = &st.stats else { return "ERROR: statistics are off\n".into() };
     let hosts = leases(&st.cfg.leases);
     let host = |a: &str| hosts.get(a).cloned();
@@ -808,7 +844,7 @@ fn control_reply(st: &State, line: &str) -> String {
             let (bytes, since, _) = stats.usage();
             let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
             format!(
-                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\n",
+                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\nsha={:016x}\n",
                 st.cfg.stats.as_deref().unwrap_or("off"),
                 bytes / 1024,
                 bytes / 1024,
@@ -819,10 +855,11 @@ fn control_reply(st: &State, line: &str) -> String {
                 st.ctr.blocked.load(Relaxed),
                 st.ctr.cached.load(Relaxed),
                 st.ctr.forwarded.load(Relaxed),
-                st.ctr.failed.load(Relaxed)
+                st.ctr.failed.load(Relaxed),
+                sha(st)
             )
         }
-        _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status\n".into(),
+        _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status | reload [sha]\n".into(),
     }
 }
 
@@ -940,7 +977,7 @@ mod tests {
     fn idx(names: &[(&str, bool)], flags: u32) -> Idx {
         let mut k: Vec<u64> = names.iter().map(|(n, allow)| index::key(n.as_bytes()) | (*allow as u64)).collect();
         k.sort();
-        Idx { flags, keys: k }
+        Idx { flags, keys: k, sum: 0 }
     }
     #[test]
     fn longest_suffix_wins() {
@@ -1344,7 +1381,7 @@ mod tests {
     fn wildcard_blocks_strict_subdomains_only() {
         let mut k = vec![index::key(b"*.wild.test"), index::key(b"tie.test"), index::key(b"tie.test") | 1, index::key(b"sub.blk.test") | 1, index::key(b"blk.test")];
         k.sort();
-        let i = Idx { flags: index::FLAG_WILDCARD, keys: k };
+        let i = Idx { flags: index::FLAG_WILDCARD, keys: k, sum: 0 };
         assert_eq!(i.verdict(b"a.wild.test"), Verdict::Block);
         assert_eq!(i.verdict(b"b.a.wild.test"), Verdict::Block);
         assert_eq!(i.verdict(b"wild.test"), Verdict::Unlisted);
@@ -1354,7 +1391,7 @@ mod tests {
         assert_eq!(i.verdict(b"deep.sub.blk.test"), Verdict::Allow);
         assert_eq!(i.verdict(b"other.blk.test"), Verdict::Block);
         // without the flag the literal key is never probed
-        let j = Idx { flags: 0, keys: i.keys.clone() };
+        let j = Idx { flags: 0, keys: i.keys.clone(), sum: 0 };
         assert_eq!(j.verdict(b"a.wild.test"), Verdict::Unlisted);
     }
     #[test]
@@ -1368,5 +1405,22 @@ mod tests {
         std::fs::write(&marker, "opening 1-2").unwrap(); // a signature of some other file
         let (i, _, n) = open_index(&Config { index: idx.clone(), marker: marker.clone(), ..Default::default() });
         assert_eq!((i.verdict(b"x.example"), n), (Verdict::Block, "current"), "the new file gets its chance");
+    }
+
+    #[test]
+    fn reload_is_synchronous_and_checks_the_expected_sum() {
+        let path = format!("{}/abl-serve-reload-{}", std::env::temp_dir().display(), std::process::id());
+        index::write(&path, 0, &[index::key(b"one.example")]).unwrap();
+        let st = State::new(Config { index: path.clone(), upstreams: vec!["127.0.0.1:9".parse().unwrap()], workers: 1, ..Default::default() }).unwrap();
+        assert_eq!(st.idx.read().unwrap().as_ref().unwrap().sum, index::sum(&path).unwrap());
+        index::write(&path, 0, &[index::key(b"one.example"), index::key(b"two.example")].iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()).unwrap();
+        let want = format!("{:016x}", index::sum(&path).unwrap());
+        assert!(control_reply(&st, "reload 0000000000000001").starts_with("ERROR: loaded"));
+        let r = control_reply(&st, &format!("reload {}", want));
+        assert_eq!(r, format!("ok {} 2\n", want));
+        assert!(control_reply(&st, "status").contains(&format!("sha={}", want)), "status works with statistics off");
+        std::fs::write(&path, b"garbage").unwrap();
+        assert!(control_reply(&st, "reload").starts_with("ERROR"), "a broken file is refused");
+        assert!(control_reply(&st, "status").contains("keys=2"), "and the old index stays");
     }
 }

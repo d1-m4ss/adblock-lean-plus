@@ -32,10 +32,17 @@ fn main() {
         Some("keys") => return cmd_keys(&a),
         Some("serve") => return cmd_serve(&a),
         Some("check") => return cmd_check(&a),
-        Some("stats") => {
+        Some("--version") | Some("version") => { println!("abl-engine {}", env!("CARGO_PKG_VERSION")); return; }
+        Some("sum") => {
+            match index::sum(a.get(2).map(|s| s.as_str()).unwrap_or("")) {
+                Ok(s) => { println!("{:016x}", s); return; }
+                Err(e) => { eprintln!("abl-engine sum: {}", e); std::process::exit(3) }
+            }
+        }
+        Some("stats") | Some("ctl") => {
             if a.len() < 4 { usage() }
             match serve::stats_client(&a[2], &a[3..].join(" ")) {
-                Ok(t) => print!("{}", t),
+                Ok(t) => { print!("{}", t); if t.starts_with("ERROR") { std::process::exit(2) } }
                 Err(e) => { eprintln!("abl-engine stats: {}", e); std::process::exit(1) }
             }
             return;
@@ -193,6 +200,14 @@ fn cmd_serve(a: &[String]) {
             "--listen" => c.listen = v,
             "--index" => c.index = v,
             "--upstream" => match v.parse::<std::net::SocketAddr>() { Ok(x) if x.ip().is_loopback() && x.is_ipv4() => c.upstreams.push(x), _ => { eprintln!("abl-engine serve: --upstream must be 127.x.x.x:port (the DoH proxies listen on loopback)"); usage() } },
+            "--upstreams-file" => {
+                // one loopback `ip:port` per line; `#` starts a comment
+                let t = std::fs::read_to_string(&v).unwrap_or_else(|e| { eprintln!("abl-engine serve: {}: {}", v, e); std::process::exit(2) });
+                for l in t.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
+                    match l.parse::<std::net::SocketAddr>() { Ok(x) if x.ip().is_loopback() && x.is_ipv4() => c.upstreams.push(x), _ => { eprintln!("abl-engine serve: {}: bad upstream '{}'", v, l); std::process::exit(2) } }
+                }
+                i += 2;
+            }
             "--cache" => c.cache_size = v.parse().unwrap_or_else(|_| usage()),
             "--test-domain" => c.test_domain = Some(v),
             "--stats" => c.stats = match v.as_str() { "counts" | "log" => Some(v), "off" => None, _ => usage() },
@@ -221,7 +236,7 @@ fn cmd_check(a: &[String]) {
     }
     match index::read(&idx) {
         Ok((flags, keys)) => {
-            let v = serve::Idx { flags, keys }.verdict(name.trim_end_matches('.').as_bytes());
+            let v = serve::Idx { flags, keys, sum: 0 }.verdict(name.trim_end_matches('.').as_bytes());
             println!("{}", match v { serve::Verdict::Block => "blocked", serve::Verdict::Allow => "allowed", serve::Verdict::Unlisted => "unlisted" });
         }
         Err(e) => { eprintln!("index error: {}", e); std::process::exit(3) }

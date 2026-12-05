@@ -81,15 +81,25 @@ fn fnv(mut h: u64, b: &[u8]) -> u64 {
 /// Verifies header, version, size, checksum and ordering; returns (flags, keys). The file is read in chunks straight
 /// into the key vector, so the peak is the vector itself (no second copy of the file).
 pub fn read(path: &str) -> Result<(u32, Vec<u64>), String> {
+    scan(path, true).map(|(f, _, k)| (f, k))
+}
+
+/// like `read`, plus the checksum of the file (it names the index: `abl-engine sum`, `reload --expect`)
+pub fn read_sum(path: &str) -> Result<(u32, u64, Vec<u64>), String> {
     scan(path, true)
 }
 
 /// header, checksum and ordering checked without keeping the keys
+/// checksum of a verified file
+pub fn sum(path: &str) -> Result<u64, String> {
+    scan(path, false).map(|(_, s, _)| s)
+}
+
 pub fn verify(path: &str) -> Result<(), String> {
     scan(path, false).map(|_| ())
 }
 
-fn scan(path: &str, keep: bool) -> Result<(u32, Vec<u64>), String> {
+fn scan(path: &str, keep: bool) -> Result<(u32, u64, Vec<u64>), String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let flen = f.metadata().map_err(|e| e.to_string())?.len();
@@ -136,7 +146,7 @@ fn scan(path: &str, keep: bool) -> Result<(u32, Vec<u64>), String> {
     if h != u64at(24) {
         return Err("bad checksum".into());
     }
-    Ok((u32at(12), keys))
+    Ok((u32at(12), h, keys))
 }
 
 #[cfg(test)]
