@@ -107,6 +107,7 @@ pub struct State {
     pub ctr: Counters,
     tcp_conns: AtomicUsize,
     stats: Option<Stats>,
+    index_note: Mutex<&'static str>, // current | prev | empty
     seen: Mutex<Option<(SystemTime, u64)>>, // (mtime, size) of the index file that was last looked at
     pending: Mutex<HashMap<u16, Pending>>,
     next_id: AtomicU16,
@@ -122,7 +123,9 @@ struct Pending {
     uq: Vec<u8>, // upstream query, id already ours
     cur: usize,
     tried: Vec<usize>, // an answer from any of them is accepted
-    timed_out: Vec<usize>, // penalised only if another upstream answers; a slow name is nobody's fault
+    asked_at: Vec<Instant>, // when each of `tried` was asked
+    timed_out: Vec<usize>, // penalised only if another upstream answers quickly enough; a slow name is nobody's fault
+    bad_from: Vec<usize>, // answered SERVFAIL/REFUSED; penalised only if another upstream gave a good answer
     attempt: u32,
     waiting: bool, // every upstream was tried: wait for late answers until the total deadline
     sent: Instant,
@@ -153,37 +156,66 @@ pub fn now_secs() -> u64 {
 }
 
 /// The index at start (Н2): the current one, else `.prev`, else an empty one (DNS without blocking, with a warning).
-/// A marker file written before an index is opened and removed after it shows that a start died while reading it: then
-/// that file is skipped until it changes.
-fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>) {
+/// A marker file (tmpfs) says what was being opened when a start died: `opening` (the current index), `opening-prev`
+/// (the previous one). After a crash the suspect file is skipped (`skip-current`, `skip-all`) until a new index file
+/// loads (hot reload removes the marker). SIGTERM does not leave a marker: the handler only sets a flag.
+fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
     let seen = mtime(&cfg.index);
-    let marker = &cfg.marker;
-    let crashed = !marker.is_empty() && std::path::Path::new(marker).exists();
-    if crashed {
-        eprintln!("abl-engine serve: the previous start did not get past opening {}: skipping it", cfg.index);
+    let m = &cfg.marker;
+    let put = |v: &str| {
+        if !m.is_empty() {
+            let _ = std::fs::write(m, v);
+        }
+    };
+    let del = || {
+        if !m.is_empty() {
+            let _ = std::fs::remove_file(m);
+        }
+    };
+    let state = if m.is_empty() { String::new() } else { std::fs::read_to_string(m).unwrap_or_default() };
+    let (skip_cur, skip_prev) = match state.trim() {
+        "" => (false, false),
+        "opening" | "skip-current" => (true, false),
+        _ => (true, true), // opening-prev, skip-all
+    };
+    if skip_cur {
+        eprintln!("abl-engine serve: a start died or failed on {} ({}): skipping it", cfg.index, state.trim());
     } else {
-        if !marker.is_empty() {
-            let _ = std::fs::write(marker, b"opening");
-        }
+        put("opening");
         let r = load_index(&cfg.index);
-        if !marker.is_empty() {
-            let _ = std::fs::remove_file(marker);
-        }
+        del();
         match r {
-            Ok(i) => return (i, seen),
+            Ok(i) => return (i, seen, "current"),
             Err(e) => eprintln!("abl-engine serve: index {}: {}", cfg.index, e),
         }
     }
-    match load_index(&format!("{}.prev", cfg.index)) {
-        Ok(i) => {
-            eprintln!("abl-engine serve: using {}.prev", cfg.index);
-            (i, seen)
+    if !skip_prev {
+        put("opening-prev");
+        let r = load_index(&format!("{}.prev", cfg.index));
+        match r {
+            Ok(i) => {
+                eprintln!("abl-engine serve: using {}.prev", cfg.index);
+                if skip_cur {
+                    put("skip-current");
+                } else {
+                    del();
+                }
+                return (i, seen, "prev");
+            }
+            Err(e) => {
+                eprintln!("abl-engine serve: {}.prev: {}", cfg.index, e);
+                if skip_cur {
+                    put("skip-current");
+                } else {
+                    del();
+                }
+            }
         }
-        Err(e) => {
-            eprintln!("abl-engine serve: WARNING no usable index ({}.prev: {}): starting with an EMPTY index, nothing is blocked until a valid one appears", cfg.index, e);
-            (Idx { flags: 0, keys: vec![] }, seen)
-        }
+    } else {
+        put("skip-all");
     }
+    eprintln!("abl-engine serve: WARNING no usable index: starting with an EMPTY index, nothing is blocked until a valid one appears");
+    (Idx { flags: 0, keys: vec![] }, seen, "empty")
 }
 
 fn load_index(path: &str) -> Result<Idx, String> {
@@ -202,13 +234,14 @@ fn client_limit(q: &Query) -> usize {
 
 impl State {
     pub fn new(cfg: Config) -> Result<Arc<State>, String> {
-        let (idx, seen) = open_index(&cfg);
+        let (idx, seen, note) = open_index(&cfg);
         let ups = cfg.upstreams.iter().map(|a| Upstream { addr: *a, ewma_us: AtomicU64::new(1000) }).collect();
         let cap = cfg.cache_size;
         let stats = cfg.stats.as_ref().map(|m| {
             let st = Stats::new(m == "log", &cfg.upstreams.iter().map(|a| a.to_string().replace(':', "#")).collect::<Vec<_>>());
             if let Ok(t) = std::fs::read_to_string(&cfg.state) {
-                st.load_hours(&t, now_secs());
+                st.load_state(&t, now_secs());
+                let _ = std::fs::remove_file(&cfg.state); // a later kill -9 must not bring an old dump back
             }
             st
         });
@@ -216,6 +249,7 @@ impl State {
             cfg,
             idx: RwLock::new(Some(Arc::new(idx))),
             seen: Mutex::new(seen),
+            index_note: Mutex::new(note),
             ups,
             cache: Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new(), cap, bytes: 0 }),
             ctr: Counters::default(),
@@ -223,7 +257,7 @@ impl State {
             stats,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU16::new(std::process::id() as u16),
-            up_sock: UdpSocket::bind("127.0.0.1:0").or_else(|_| UdpSocket::bind("0.0.0.0:0")).map_err(|e| e.to_string())?,
+            up_sock: UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?, // upstreams are loopback only
         }))
     }
 
@@ -431,7 +465,7 @@ impl State {
                 uq[..2].copy_from_slice(&id.to_be_bytes());
                 let cur = self.order()[0];
                 let now = Instant::now();
-                map.insert(id, Pending { client: from, sock: sock.clone(), pkt: pkt[..q.qend].to_vec(), q, uq: uq.clone(), cur, tried: vec![cur], timed_out: vec![], attempt: 0, waiting: false, sent: now, started: now, last_bad: None });
+                map.insert(id, Pending { client: from, sock: sock.clone(), pkt: pkt[..q.qend].to_vec(), q, uq: uq.clone(), cur, tried: vec![cur], asked_at: vec![now], timed_out: vec![], bad_from: vec![], attempt: 0, waiting: false, sent: now, started: now, last_bad: None });
                 drop(map);
                 self.act(Step::Send(id, cur, uq));
             }
@@ -451,22 +485,26 @@ impl State {
                 }
             }
             Why::Bad(b) => {
-                self.note(p.cur, false, 0);
+                if !p.bad_from.contains(&p.cur) {
+                    p.bad_from.push(p.cur);
+                }
                 p.last_bad = Some(b);
             }
             Why::SendFail => self.note(p.cur, false, 0),
         }
         let alive = p.started.elapsed() < Duration::from_millis(TOTAL_MS);
         let cand = if alive && !p.waiting { self.order().into_iter().find(|i| !p.tried.contains(i)) } else { None };
+        let all_bad = p.tried.iter().all(|i| p.bad_from.contains(i));
         match cand {
             Some(c) => {
                 p.cur = c;
                 p.tried.push(c);
+                p.asked_at.push(Instant::now());
                 p.attempt += 1;
                 p.sent = Instant::now();
                 Step::Send(id, c, p.uq.clone())
             }
-            None if alive => {
+            None if alive && !all_bad => {
                 p.waiting = true; // late answers of the upstreams already asked still count
                 p.attempt += 1;
                 Step::Nothing
@@ -510,11 +548,22 @@ impl State {
                 _ => return, // late, foreign or mismatching
             }
             if Self::bad_rcode(buf) {
-                if map.get(&id).map_or(true, |p| p.cur != j) {
-                    return; // a SERVFAIL of an upstream that was already given up on
+                let p = map.get_mut(&id).unwrap();
+                if j == p.cur && !p.waiting {
+                    let a = p.attempt;
+                    Err(self.step(&mut map, id, Some(a), Why::Bad(buf.to_vec())))
+                } else {
+                    // an upstream that was already waited on answered SERVFAIL: noted, nothing else changes
+                    if !p.bad_from.contains(&j) {
+                        p.bad_from.push(j);
+                    }
+                    p.last_bad = Some(buf.to_vec());
+                    if p.waiting && p.tried.iter().all(|i| p.bad_from.contains(i)) {
+                        Err(Step::Done(map.remove(&id).unwrap()))
+                    } else {
+                        return;
+                    }
                 }
-                let a = map.get(&id).map(|p| p.attempt);
-                Err(self.step(&mut map, id, a, Why::Bad(buf.to_vec())))
             } else {
                 Ok(map.remove(&id).unwrap())
             }
@@ -522,9 +571,18 @@ impl State {
         match step_or_done {
             Err(st) => self.act(st),
             Ok(done) => {
-                let took = if done.cur == j { done.sent.elapsed() } else { done.started.elapsed() };
+                let pos = |i: usize| done.tried.iter().position(|&x| x == i);
+                let took = pos(j).map_or(Duration::ZERO, |k| done.asked_at[k].elapsed());
                 self.note(j, true, took.as_micros() as u64);
-                for &y in done.timed_out.iter().filter(|&&y| y != j) {
+                // upstreams that got far more time than the winner needed, and said nothing, are penalised;
+                // SERVFAIL givers are penalised because someone else could answer
+                let slack = took * 2 + Duration::from_millis(200);
+                for &y in &done.timed_out {
+                    if y != j && pos(y).map_or(false, |k| done.asked_at[k].elapsed() > slack) {
+                        self.note(y, false, 0);
+                    }
+                }
+                for &y in done.bad_from.iter().filter(|&&y| y != j) {
                     self.note(y, false, 0);
                 }
                 let r = self.finish(&done.pkt, &done.q, Some(buf.to_vec()), false);
@@ -586,6 +644,7 @@ fn mtime(p: &str) -> Option<(SystemTime, u64)> {
 }
 
 pub fn run(cfg: Config) -> Result<(), String> {
+    install_term_handler(); // before an index is opened: a SIGTERM then waits until the open is over
     let listen = cfg.listen.clone();
     let workers = cfg.workers.max(1);
     let st = State::new(cfg)?;
@@ -614,6 +673,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
                         Ok(i) => {
                             eprintln!("abl-engine serve: index reloaded, {} keys", i.keys.len());
                             *st.idx.write().unwrap() = Some(Arc::new(i));
+                            *st.index_note.lock().unwrap() = "current";
                         }
                         Err(e) => eprintln!("abl-engine serve: new index rejected ({}), keeping the old one", e),
                     }
@@ -720,7 +780,24 @@ fn control_reply(st: &State, line: &str) -> String {
             Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
             Err(_) => "ERROR: page: a number\n".into(),
         },
-        ["status"] => format!("mode={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\n", st.cfg.stats.as_deref().unwrap_or("off"), st.ctr.total.load(Relaxed), st.ctr.blocked.load(Relaxed), st.ctr.cached.load(Relaxed), st.ctr.forwarded.load(Relaxed), st.ctr.failed.load(Relaxed)),
+        ["status"] => {
+            let (bytes, since, _) = stats.usage();
+            let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
+            format!(
+                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\n",
+                st.cfg.stats.as_deref().unwrap_or("off"),
+                bytes / 1024,
+                bytes / 1024,
+                since,
+                *st.index_note.lock().unwrap(),
+                keys,
+                st.ctr.total.load(Relaxed),
+                st.ctr.blocked.load(Relaxed),
+                st.ctr.cached.load(Relaxed),
+                st.ctr.forwarded.load(Relaxed),
+                st.ctr.failed.load(Relaxed)
+            )
+        }
         _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status\n".into(),
     }
 }
@@ -752,18 +829,21 @@ extern "C" fn on_term(_: i32) {
 }
 
 /// SIGTERM / SIGINT: write the hourly counters to the state file and exit
-fn start_term_watch(st: &Arc<State>) -> Result<(), String> {
+fn install_term_handler() {
     unsafe {
         signal(15, on_term);
         signal(2, on_term);
     }
+}
+
+fn start_term_watch(st: &Arc<State>) -> Result<(), String> {
     let st = st.clone();
     std::thread::Builder::new().stack_size(256 * 1024).spawn(move || loop {
         std::thread::sleep(Duration::from_millis(200));
         if TERM.load(Relaxed) {
             if let (Some(s), false) = (&st.stats, st.cfg.state.is_empty()) {
                 let tmp = format!("{}.tmp", st.cfg.state);
-                if std::fs::write(&tmp, s.dump_hours()).is_ok() {
+                if std::fs::write(&tmp, s.dump_state(now_secs())).is_ok() {
                     let _ = std::fs::rename(&tmp, &st.cfg.state);
                 }
             }
@@ -1096,21 +1176,73 @@ mod tests {
         assert!(t.elapsed() > Duration::from_millis(1000));
         assert!(st.ups[0].ewma_us.load(Relaxed) < 500_000, "only the measured slowness, no penalty");
     }
-    #[test]
-    fn a_late_answer_of_the_first_upstream_is_accepted_and_the_silent_ones_stay_unpunished() {
-        let st = state_with(vec![slow_upstream(2500), fake_upstream(true), fake_upstream(true)], &[]);
-        st.ups[1].ewma_us.store(2_000, Relaxed);
-        st.ups[2].ewma_us.store(3_000, Relaxed);
-        st.ups[0].ewma_us.store(1_000, Relaxed);
+    /// answers SERVFAIL at once
+    fn servfail_upstream() -> SocketAddr {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = s.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            while let Ok((n, from)) = s.recv_from(&mut b) {
+                if let Some(p) = dns::parse_query(&b[..n]) {
+                    let mut r = b[..p.qend].to_vec();
+                    r[2] = 0x81;
+                    r[3] = 0x82;
+                    r[6..12].fill(0);
+                    let _ = s.send_to(&r, from);
+                }
+            }
+        });
+        addr
+    }
+    fn ask_one(st: &Arc<State>, name: &str) -> (u8, Duration) {
         let (srv, _) = client();
         let (c, _) = client();
-        st.handle_udp(&query("late.example.org", false), c.local_addr().unwrap(), &srv);
+        let t = Instant::now();
+        st.handle_udp(&query(name, false), c.local_addr().unwrap(), &srv);
         let mut b = [0u8; 512];
         c.recv_from(&mut b).unwrap();
-        assert_eq!(b[3] & 0xf, 0);
-        // the two silent ones timed out while another upstream answered: they are penalised, the answering one is not
-        assert!(st.ups[1].ewma_us.load(Relaxed) > 1_000_000 && st.ups[2].ewma_us.load(Relaxed) > 1_000_000);
-        assert!(st.ups[0].ewma_us.load(Relaxed) < 1_000_000);
+        (b[3] & 0xf, t.elapsed())
+    }
+    #[test]
+    fn a_late_winner_does_not_punish_upstreams_that_had_less_time_than_it_took() {
+        let st = state_with(vec![slow_upstream(2500), fake_upstream(true), fake_upstream(true)], &[]);
+        st.ups[0].ewma_us.store(1_000, Relaxed);
+        st.ups[1].ewma_us.store(2_000, Relaxed);
+        st.ups[2].ewma_us.store(3_000, Relaxed);
+        let (rc, _) = ask_one(&st, "late.example.org");
+        assert_eq!(rc, 0);
+        assert!(st.ups[1].ewma_us.load(Relaxed) < 100_000 && st.ups[2].ewma_us.load(Relaxed) < 100_000, "they waited less than the winner needed");
+    }
+    #[test]
+    fn a_silent_upstream_is_punished_when_another_answers_at_once() {
+        let st = state_with(vec![fake_upstream(true), fake_upstream(false)], &[]);
+        st.ups[0].ewma_us.store(1_000, Relaxed);
+        st.ups[1].ewma_us.store(2_000, Relaxed);
+        let (rc, el) = ask_one(&st, "a.example.org");
+        assert_eq!(rc, 0);
+        assert!(el > Duration::from_millis(700) && el < Duration::from_millis(1500));
+        assert!(st.ups[0].ewma_us.load(Relaxed) > 1_000_000, "silent for 800 ms while the other answered in no time");
+        assert!(st.ups[1].ewma_us.load(Relaxed) < 100_000);
+    }
+    #[test]
+    fn servfail_from_everyone_is_returned_at_once_and_punishes_nobody() {
+        let st = state_with(vec![servfail_upstream(), servfail_upstream(), servfail_upstream()], &[]);
+        let (rc, el) = ask_one(&st, "broken.example.org");
+        assert_eq!(rc, 2);
+        assert!(el < Duration::from_millis(500), "{:?}", el);
+        for u in &st.ups {
+            assert!(u.ewma_us.load(Relaxed) < 100_000, "a broken name is nobody's fault");
+        }
+    }
+    #[test]
+    fn servfail_then_a_good_answer_punishes_the_servfail_giver() {
+        let st = state_with(vec![servfail_upstream(), fake_upstream(false)], &[]);
+        st.ups[0].ewma_us.store(1_000, Relaxed);
+        st.ups[1].ewma_us.store(2_000, Relaxed);
+        let (rc, el) = ask_one(&st, "x.example.org");
+        assert_eq!(rc, 0);
+        assert!(el < Duration::from_millis(500));
+        assert!(st.ups[0].ewma_us.load(Relaxed) > 1_000_000);
     }
     #[test]
     fn a_label_with_a_dot_is_refused_with_formerr() {
@@ -1157,16 +1289,23 @@ mod tests {
         let marker = format!("{}/m", dir);
         std::fs::write(&marker, b"opening").unwrap();
         let cfg = Config { index: idx.clone(), marker: marker.clone(), ..Default::default() };
-        let (i, _) = open_index(&cfg);
+        let (i, _, _) = open_index(&cfg);
         assert_eq!(i.verdict(b"old.example"), Verdict::Block, ".prev used after a start that did not get past opening");
         assert_eq!(i.verdict(b"new.example"), Verdict::Unlisted);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "skip-current", "kept until a new index file loads");
+        let (i, _, _) = open_index(&cfg);
+        assert_eq!(i.verdict(b"old.example"), Verdict::Block, "still skipping the suspect");
+        std::fs::write(&marker, b"opening-prev").unwrap();
+        let (i, _, n) = open_index(&cfg);
+        assert!(i.keys.is_empty() && n == "empty", "a start died on .prev as well: empty");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "skip-all");
         std::fs::remove_file(&marker).unwrap();
-        let (i, _) = open_index(&cfg);
+        let (i, _, _) = open_index(&cfg);
         assert_eq!(i.verdict(b"new.example"), Verdict::Block);
         assert!(!std::path::Path::new(&marker).exists(), "removed after a good open");
         std::fs::write(&idx, b"junk").unwrap();
         std::fs::remove_file(format!("{}.prev", idx)).unwrap();
-        let (i, _) = open_index(&cfg);
+        let (i, _, _) = open_index(&cfg);
         assert!(i.keys.is_empty(), "no usable index: empty, nothing blocked");
     }
 }

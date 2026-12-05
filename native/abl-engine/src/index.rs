@@ -58,7 +58,7 @@ pub fn write(path: &str, flags: u32, keys: &[u64]) -> std::io::Result<()> {
     let tmp = format!("{}.tmp", path);
     std::fs::write(&tmp, &out)?;
     // the last good index stays as `.prev` (a hard link: no copy, and it survives the rename below)
-    if std::path::Path::new(path).exists() && read(path).is_ok() {
+    if std::path::Path::new(path).exists() && verify(path).is_ok() {
         let prev = format!("{}.prev", path);
         let ptmp = format!("{}.prev.tmp", path);
         let _ = std::fs::remove_file(&ptmp);
@@ -80,6 +80,15 @@ fn fnv(mut h: u64, b: &[u8]) -> u64 {
 /// Verifies header, version, size, checksum and ordering; returns (flags, keys). The file is read in chunks straight
 /// into the key vector, so the peak is the vector itself (no second copy of the file).
 pub fn read(path: &str) -> Result<(u32, Vec<u64>), String> {
+    scan(path, true)
+}
+
+/// header, checksum and ordering checked without keeping the keys
+pub fn verify(path: &str) -> Result<(), String> {
+    scan(path, false).map(|_| ())
+}
+
+fn scan(path: &str, keep: bool) -> Result<(u32, Vec<u64>), String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let flen = f.metadata().map_err(|e| e.to_string())?.len();
@@ -101,21 +110,25 @@ pub fn read(path: &str) -> Result<(u32, Vec<u64>), String> {
         return Err("unknown flags".into());
     }
     let mut h = fnv(fnv(0xcbf29ce484222325, &head[..24]), &head[32..HEADER]);
-    let mut keys: Vec<u64> = Vec::with_capacity(n as usize);
+    let mut keys: Vec<u64> = Vec::with_capacity(if keep { n as usize } else { 0 });
     let mut buf = vec![0u8; 64 * 1024];
     let mut left = body_len as usize;
     let mut last = 0u64;
+    let mut seen_one = false;
     while left > 0 {
         let take = left.min(buf.len());
         f.read_exact(&mut buf[..take]).map_err(|e| e.to_string())?;
         h = fnv(h, &buf[..take]);
         for c in buf[..take].chunks_exact(8) {
             let k = u64::from_le_bytes(c.try_into().unwrap());
-            if !keys.is_empty() && k <= last {
+            if seen_one && k <= last {
                 return Err("keys not sorted or not unique".into());
             }
             last = k;
-            keys.push(k);
+            seen_one = true;
+            if keep {
+                keys.push(k);
+            }
         }
         left -= take;
     }

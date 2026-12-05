@@ -123,5 +123,11 @@ echo "== slow-loris on TCP: one byte every 8 s must be cut off within the 30 s d
 r=$(/tmp/dnstool trickle 127.0.0.1:5359 8000); echo "$r"
 ms_=$(echo "$r" | sed 's/closed after \([0-9]*\) ms/\1/'); lt "trickle connection closed (ms)" "$ms_" 36000
 
+echo "== SIGTERM: counters are dumped with a timestamp, the process exits"
+rm -f /tmp/rb.state; kill $SRV; sleep 1
+kill -0 $SRV 2>/dev/null && bad "SIGTERM exit" "still running" || ok "SIGTERM: the process exited"
+case "$(head -n1 /tmp/rb.state 2>/dev/null)" in "# "[0-9]*) ok "state file written with a timestamp";; *) bad "state file" "$(head -c 60 /tmp/rb.state 2>&1)";; esac
+test -n "$(sed -n 2p /tmp/rb.state)" && ok "state file has the hourly counters" || bad "state file hours" "empty"
+
 echo "RESULT pass=$P fail=$F"
 exit $F
