@@ -1,4 +1,6 @@
 mod build;
+mod dns;
+mod serve;
 mod index;
 mod part;
 
@@ -27,6 +29,8 @@ fn main() {
         Some("part") => {}
         Some("build") => return cmd_build(&a),
         Some("keys") => return cmd_keys(&a),
+        Some("serve") => return cmd_serve(&a),
+        Some("check") => return cmd_check(&a),
         Some("dump") => return cmd_dump(&a),
         _ => usage(),
     }
@@ -140,6 +144,46 @@ fn cmd_dump(a: &[String]) {
         Ok((flags, keys)) => {
             eprintln!("flags {} entries {}", flags, keys.len());
             for k in keys { println!("{:016x}", k); }
+        }
+        Err(e) => { eprintln!("index error: {}", e); std::process::exit(3) }
+    }
+}
+
+// abl-engine serve --listen 127.0.0.1:5359 --index F --upstream 127.0.0.1:5053 [--upstream ...] [--cache N] [--test-domain D] [--workers N]
+fn cmd_serve(a: &[String]) {
+    let mut c = serve::Config { listen: "127.0.0.1:5359".into(), index: String::new(), upstreams: vec![], cache_size: 4096, test_domain: None, workers: 8 };
+    let mut i = 2;
+    while i < a.len() {
+        let v = a.get(i + 1).cloned().unwrap_or_default();
+        match a[i].as_str() {
+            "--listen" => c.listen = v,
+            "--index" => c.index = v,
+            "--upstream" => match v.parse() { Ok(x) => c.upstreams.push(x), Err(_) => usage() },
+            "--cache" => c.cache_size = v.parse().unwrap_or_else(|_| usage()),
+            "--test-domain" => c.test_domain = Some(v),
+            "--workers" => c.workers = v.parse().unwrap_or_else(|_| usage()),
+            _ => usage(),
+        }
+        i += 2;
+    }
+    if c.index.is_empty() || c.upstreams.is_empty() { usage() }
+    if let Err(e) = serve::run(c) {
+        eprintln!("abl-engine serve: {}", e);
+        std::process::exit(1);
+    }
+}
+
+// abl-engine check --index F <domain>: blocked | allowed (listed exception) | unlisted
+fn cmd_check(a: &[String]) {
+    let (mut idx, mut name) = (String::new(), String::new());
+    let mut i = 2;
+    while i < a.len() {
+        if a[i] == "--index" { idx = a.get(i + 1).cloned().unwrap_or_default(); i += 2 } else { name = a[i].to_ascii_lowercase(); i += 1 }
+    }
+    match index::read(&idx) {
+        Ok((flags, keys)) => {
+            let v = serve::Idx { flags, keys }.verdict(name.trim_end_matches('.').as_bytes());
+            println!("{}", match v { serve::Verdict::Block => "blocked", serve::Verdict::Allow => "allowed", serve::Verdict::Unlisted => "unlisted" });
         }
         Err(e) => { eprintln!("index error: {}", e); std::process::exit(3) }
     }
