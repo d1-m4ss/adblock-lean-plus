@@ -16,6 +16,11 @@ for l in open(typed):
 random.shuffle(B)
 B = B[:nb]
 os.makedirs(out, exist_ok=True)
+EDGE_B = ["*.wild1.test", "blk1.test", "tie1.test"]
+EDGE_A = ["sub.blk1.test", "tie1.test", "deep.ex1.test"]
+EDGE_B2 = ["ex1.test"]  # an exception below a block, and an exception that is itself below another exception
+B += EDGE_B + EDGE_B2
+A += EDGE_A
 with open(f"{out}/typed-sub.txt", "w") as f:
     f.writelines(f"B {n}\n" for n in B); f.writelines(f"A {n}\n" for n in A)
 with open(f"{out}/dnsmasq.conf", "w") as f:
@@ -29,6 +34,7 @@ for n in A:
     q += [n, "x." + n]
 for _ in range(4000):
     q.append("".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789-") for _ in range(random.randint(3, 14))) + random.choice([".example", ".test", ".com", ".net"]))
+q += ["a.wild1.test", "b.a.wild1.test", "wild1.test", "xwild1.test", "blk1.test", "x.blk1.test", "sub.blk1.test", "deep.sub.blk1.test", "other.blk1.test", "tie1.test", "x.tie1.test", "ex1.test", "a.ex1.test", "deep.ex1.test", "x.deep.ex1.test", "A.WILD1.TEST", "xn--nxasmq6b.blk1.test", ("l" * 60 + ".") * 3 + "blk1.test"]
 random.shuffle(q)
 open(f"{out}/corpus.txt", "w").write("\n".join(q) + "\n")
 print("blocks", len(B), "exceptions", len(A), "queries", len(q))

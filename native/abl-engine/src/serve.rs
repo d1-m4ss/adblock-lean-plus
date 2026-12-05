@@ -48,6 +48,15 @@ impl Idx {
             if self.keys.binary_search(&k).is_ok() {
                 return Verdict::Block;
             }
+            // `*.d` blocks the strict subdomains of d only, never d itself
+            if start > 0 && self.flags & index::FLAG_WILDCARD != 0 {
+                let mut w = Vec::with_capacity(suf.len() + 2);
+                w.extend_from_slice(b"*.");
+                w.extend_from_slice(suf);
+                if self.keys.binary_search(&index::key(&w)).is_ok() {
+                    return Verdict::Block;
+                }
+            }
             if self.keys.binary_search(&(k | 1)).is_ok() {
                 return Verdict::Allow;
             }
@@ -162,9 +171,10 @@ pub fn now_secs() -> u64 {
 fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
     let seen = mtime(&cfg.index);
     let m = &cfg.marker;
+    let me = sig(&cfg.index);
     let put = |v: &str| {
         if !m.is_empty() {
-            let _ = std::fs::write(m, v);
+            let _ = std::fs::write(m, format!("{} {}", v, me));
         }
     };
     let del = || {
@@ -172,7 +182,11 @@ fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
             let _ = std::fs::remove_file(m);
         }
     };
-    let state = if m.is_empty() { String::new() } else { std::fs::read_to_string(m).unwrap_or_default() };
+    let raw = if m.is_empty() { String::new() } else { std::fs::read_to_string(m).unwrap_or_default() };
+    // the marker names the file it is about (mtime and size): a file written since is a new file and gets its chance
+    let mut w = raw.trim().splitn(2, ' ');
+    let (st_word, st_sig) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+    let state = if st_sig == me { st_word.to_string() } else { String::new() };
     let (skip_cur, skip_prev) = match state.trim() {
         "" => (false, false),
         "opening" | "skip-current" => (true, false),
@@ -216,6 +230,14 @@ fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
     }
     eprintln!("abl-engine serve: WARNING no usable index: starting with an EMPTY index, nothing is blocked until a valid one appears");
     (Idx { flags: 0, keys: vec![] }, seen, "empty")
+}
+
+/// mtime (seconds) and size of a file: what a marker is about
+fn sig(path: &str) -> String {
+    match std::fs::metadata(path) {
+        Ok(md) => format!("{}-{}", md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()), md.len()),
+        Err(_) => "none".into(),
+    }
 }
 
 fn load_index(path: &str) -> Result<Idx, String> {
@@ -662,13 +684,15 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 let now = mtime(&st.cfg.index);
                 if now.is_some() && now != last {
                     let m = &st.cfg.marker;
+                    LOADING.store(true, Relaxed);
                     if !m.is_empty() {
-                        let _ = std::fs::write(m, b"opening");
+                        let _ = std::fs::write(m, format!("opening {}", sig(&st.cfg.index)));
                     }
                     let r = load_index(&st.cfg.index);
                     if !m.is_empty() {
                         let _ = std::fs::remove_file(m);
                     }
+                    LOADING.store(false, Relaxed);
                     match r {
                         Ok(i) => {
                             eprintln!("abl-engine serve: index reloaded, {} keys", i.keys.len());
@@ -820,6 +844,7 @@ fn start_control(st: &Arc<State>) -> Result<(), String> {
     Ok(())
 }
 
+static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TERM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
@@ -841,6 +866,12 @@ fn start_term_watch(st: &Arc<State>) -> Result<(), String> {
     std::thread::Builder::new().stack_size(256 * 1024).spawn(move || loop {
         std::thread::sleep(Duration::from_millis(200));
         if TERM.load(Relaxed) {
+            // an index being opened is finished first (and its marker removed): SIGTERM is not a crash
+            let mut waited = 0;
+            while LOADING.load(Relaxed) && waited < 600 {
+                std::thread::sleep(Duration::from_millis(100));
+                waited += 1;
+            }
             if let (Some(s), false) = (&st.stats, st.cfg.state.is_empty()) {
                 let tmp = format!("{}.tmp", st.cfg.state);
                 if std::fs::write(&tmp, s.dump_state(now_secs())).is_ok() {
@@ -1287,18 +1318,18 @@ mod tests {
         b.sort();
         index::write(&idx, 0, &b).unwrap(); // the first one becomes .prev
         let marker = format!("{}/m", dir);
-        std::fs::write(&marker, b"opening").unwrap();
+        std::fs::write(&marker, format!("opening {}", sig(&idx))).unwrap();
         let cfg = Config { index: idx.clone(), marker: marker.clone(), ..Default::default() };
         let (i, _, _) = open_index(&cfg);
         assert_eq!(i.verdict(b"old.example"), Verdict::Block, ".prev used after a start that did not get past opening");
         assert_eq!(i.verdict(b"new.example"), Verdict::Unlisted);
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "skip-current", "kept until a new index file loads");
+        assert!(std::fs::read_to_string(&marker).unwrap().starts_with("skip-current "), "kept until a new index file loads");
         let (i, _, _) = open_index(&cfg);
         assert_eq!(i.verdict(b"old.example"), Verdict::Block, "still skipping the suspect");
-        std::fs::write(&marker, b"opening-prev").unwrap();
+        std::fs::write(&marker, format!("opening-prev {}", sig(&idx))).unwrap();
         let (i, _, n) = open_index(&cfg);
         assert!(i.keys.is_empty() && n == "empty", "a start died on .prev as well: empty");
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "skip-all");
+        assert!(std::fs::read_to_string(&marker).unwrap().starts_with("skip-all "));
         std::fs::remove_file(&marker).unwrap();
         let (i, _, _) = open_index(&cfg);
         assert_eq!(i.verdict(b"new.example"), Verdict::Block);
@@ -1307,5 +1338,35 @@ mod tests {
         std::fs::remove_file(format!("{}.prev", idx)).unwrap();
         let (i, _, _) = open_index(&cfg);
         assert!(i.keys.is_empty(), "no usable index: empty, nothing blocked");
+    }
+
+    #[test]
+    fn wildcard_blocks_strict_subdomains_only() {
+        let mut k = vec![index::key(b"*.wild.test"), index::key(b"tie.test"), index::key(b"tie.test") | 1, index::key(b"sub.blk.test") | 1, index::key(b"blk.test")];
+        k.sort();
+        let i = Idx { flags: index::FLAG_WILDCARD, keys: k };
+        assert_eq!(i.verdict(b"a.wild.test"), Verdict::Block);
+        assert_eq!(i.verdict(b"b.a.wild.test"), Verdict::Block);
+        assert_eq!(i.verdict(b"wild.test"), Verdict::Unlisted);
+        assert_eq!(i.verdict(b"xwild.test"), Verdict::Unlisted);
+        assert_eq!(i.verdict(b"x.tie.test"), Verdict::Block, "a tie is a block");
+        assert_eq!(i.verdict(b"sub.blk.test"), Verdict::Allow);
+        assert_eq!(i.verdict(b"deep.sub.blk.test"), Verdict::Allow);
+        assert_eq!(i.verdict(b"other.blk.test"), Verdict::Block);
+        // without the flag the literal key is never probed
+        let j = Idx { flags: 0, keys: i.keys.clone() };
+        assert_eq!(j.verdict(b"a.wild.test"), Verdict::Unlisted);
+    }
+    #[test]
+    fn marker_about_another_file_is_ignored() {
+        let dir = format!("{}/abl-marker2-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let idx = format!("{}/i", dir);
+        index::write(&idx, 0, &[index::key(b"x.example")]).unwrap();
+        let marker = format!("{}/m", dir);
+        std::fs::write(&marker, "opening 1-2").unwrap(); // a signature of some other file
+        let (i, _, n) = open_index(&Config { index: idx.clone(), marker: marker.clone(), ..Default::default() });
+        assert_eq!((i.verdict(b"x.example"), n), (Verdict::Block, "current"), "the new file gets its chance");
     }
 }

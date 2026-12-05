@@ -7,6 +7,7 @@ pub const VERSION: u32 = 1;
 pub const HASH_ID: u64 = 1; // FNV-1a over wire-format labels + splitmix-style finalizer
 pub const HEADER: usize = 64;
 pub const FLAG_WHITELIST: u32 = 1;
+pub const FLAG_WILDCARD: u32 = 2; // some block entries are `*.d` (strict subdomains of d only), as dnsmasq's local=/*.d/
 
 /// Hash of a name given as dotted text (no trailing dot, already lower case): labels in wire format (length byte + bytes).
 pub fn name_hash(name: &[u8]) -> u64 {
@@ -106,7 +107,7 @@ fn scan(path: &str, keep: bool) -> Result<(u32, Vec<u64>), String> {
     if body_len % 8 != 0 || n != body_len / 8 {
         return Err("bad size".into());
     }
-    if u32at(12) & !FLAG_WHITELIST != 0 || head[40..HEADER].iter().any(|&x| x != 0) {
+    if u32at(12) & !(FLAG_WHITELIST | FLAG_WILDCARD) != 0 || head[40..HEADER].iter().any(|&x| x != 0) {
         return Err("unknown flags".into());
     }
     let mut h = fnv(fnv(0xcbf29ce484222325, &head[..24]), &head[32..HEADER]);

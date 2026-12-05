@@ -166,7 +166,8 @@ fn cmd_mkindex(a: &[String]) {
         .collect();
     v.sort_unstable();
     v.dedup();
-    if let Err(e) = index::write(out, 0, &v) {
+    let wild = b.split(|&c| c == b'\n').any(|l| l.starts_with(b"*.") || l.starts_with(b"B *."));
+    if let Err(e) = index::write(out, if wild { index::FLAG_WILDCARD } else { 0 }, &v) {
         eprintln!("abl-engine mkindex: {}", e);
         std::process::exit(1);
     }

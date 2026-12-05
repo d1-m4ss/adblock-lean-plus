@@ -99,7 +99,7 @@ grep -q "EMPTY index" /tmp/serve-5361.log && ok "warning about the empty index i
 cp /tmp/real.idx /tmp/bad.idx.new && mv /tmp/bad.idx.new /tmp/bad.idx
 waitfor 127.0.0.1:5361 adsterra.com 3 10 && ok "empty-index serve picks up the first valid index" || bad "pickup of the first index" "no NXDOMAIN in 10 s"
 kill $S3 2>/dev/null
-echo garbage > /tmp/crash.idx; cp /tmp/real.idx /tmp/crash.idx.prev; echo opening > /tmp/rb-5362.opening
+echo garbage > /tmp/crash.idx; cp /tmp/real.idx /tmp/crash.idx.prev; echo "opening $(stat -c %Y-%s /tmp/crash.idx)" > /tmp/rb-5362.opening
 start_serve 5362 /tmp/crash.idx 127.0.0.1:5401; S4=$LASTPID; sleep 2
 chk "marker present: current index skipped, .prev used" "$(rc "$(ask 127.0.0.1:5362 adsterra.com)")" 3
 kill $S4 2>/dev/null
