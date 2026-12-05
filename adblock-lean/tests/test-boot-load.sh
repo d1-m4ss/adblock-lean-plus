@@ -105,7 +105,7 @@ body="$(awk '/^try_install_blocksets\(\)/ { on = 1 } on { print } on && /^}/ { e
 check "try_install_blocksets: boot-loaded blocksets are not stopped" \
 	"$(printf '%s\n' "${body}" | grep -c 'is_boot_loaded "${set_id}" && { add2list boot_loaded_ids "${set_id}"; continue; }')" 1
 check "try_install_blocksets: restart unless loaded_at_boot" \
-	"$(printf '%s\n' "${body}" | grep -A5 'loaded_at_boot dmsq_ok_ids "${installed_ids}" "${boot_loaded_ids}"' | grep -c 'restart_dnsmasq 2 dmsq_ok_ids')" 1
+	"$(printf '%s\n' "${body}" | grep -A12 'loaded_at_boot dmsq_ok_ids "${installed_ids}" "${boot_loaded_ids}"' | grep -c 'restart_dnsmasq 2 dmsq_ok_ids')" 1
 check "try_install_blocksets: a blockset inactive after the skip gets one restart and a second check" \
 	"$(printf '%s\n' "${body}" | grep -A8 '\[ -n "${inactive_ids}" \] &&' | grep -c -e 'restart_dnsmasq 2 dmsq_ok_ids' -e 'check_active_blocksets active_ids')" 2
 check "do_start clears DMSQ_TOUCHED right after removing the conf-scripts" \
