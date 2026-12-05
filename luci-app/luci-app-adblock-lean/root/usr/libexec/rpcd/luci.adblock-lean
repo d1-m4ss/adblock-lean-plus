@@ -33,6 +33,10 @@ CACHE_DIR=/var/run/luci-adblock-lean
 DOH_SCRIPT=/usr/lib/adblock-lean/abl-doh-block.sh
 DOH_LOG=/tmp/abl-doh-block.log
 DOH_LOCK=/tmp/abl-pid-doh.lock
+# statistics and query log (optional); its switch runs detached, its pid in STATS_LOCK
+STATS_SCRIPT=/usr/lib/adblock-lean/abl-stats.sh
+STATS_LOG=/tmp/abl-stats-switch.log
+STATS_LOCK=/tmp/abl-stats-switch.pid
 ESC=$(printf '\033')
 ALL_FORMATS="adguard raw hosts raw_allow"
 LIST_KEYS="adguard_block_lists raw_block_lists hosts_block_lists raw_allow_lists"
@@ -386,6 +390,137 @@ m_set_doh_block() {
 	# answer once it holds its lock, so that the page's next poll does not show it as idle
 	local i=0
 	while [ ! -s "$DOH_LOCK/pid" ] && [ "$i" -lt 2 ]; do sleep 1; i=$((i + 1)); done
+	json_init
+	json_add_boolean ok 1
+	json_dump
+}
+
+stats_running() {
+	local pid
+	pid=$(cat "$STATS_LOCK" 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# 127.0.0.1#5053 -> the host of the https-dns-proxy resolver listening there (empty if none)
+server_name() {
+	local port="${1##*#}" sec
+	case "$1" in 127.0.0.1#*|::1#*) ;; *) return 0 ;; esac
+	sec=$(uci -q show https-dns-proxy | sed -n "s/^https-dns-proxy\.\([^.]*\)\.listen_port='$port'$/\1/p" | head -n1)
+	[ -n "$sec" ] && uci -q get "https-dns-proxy.$sec.resolver_url" | sed 's|^[a-z]*://||; s|[/:].*||'
+}
+
+# the statistics: settings, the last 24 hours, top lists, answer times
+m_get_stats() {
+	local out kv k v
+	json_init
+	if [ ! -f "$STATS_SCRIPT" ]; then json_add_boolean available 0; json_dump; return; fi
+	json_add_boolean available 1
+	out=$(sh "$STATS_SCRIPT" status 2>/dev/null)
+	for k in mode loaded stopped data_kb log_kb lost segs since; do
+		v=$(printf '%s\n' "$out" | sed -n "s/^$k=//p")
+		case "$k" in
+			mode|stopped) json_add_string "$k" "$v" ;;
+			loaded) json_add_boolean "$k" "${v:-0}" ;;
+			*) json_add_int "$k" "${v:-0}" ;;
+		esac
+	done
+	json_add_boolean running "$(stats_running && echo 1 || echo 0)"
+	json_add_string switch_log "$(tail -n 5 "$STATS_LOG" 2>/dev/null)"
+	json_add_int now "$(date +%s)"
+	case "$(printf '%s\n' "$out" | sed -n 's/^mode=//p')" in counts|log) ;; *) json_dump; return ;; esac
+	out=$(sh "$STATS_SCRIPT" summary 2>/dev/null)
+	# json_* inside a pipe would be lost: the lists are built from here-documents
+	json_add_array hours
+	while read -r k a b c d e; do
+		[ "$k" = hour ] || continue
+		json_add_array; json_add_int '' "$a"; json_add_int '' "$b"; json_add_int '' "$c"; json_add_int '' "$d"; json_add_int '' "$e"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	json_add_array top_blocked
+	while read -r k a b; do
+		[ "$k" = top_blocked ] || continue
+		json_add_array; json_add_string '' "$b"; json_add_int '' "$a"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	json_add_array top_clients
+	while read -r k a b c; do
+		[ "$k" = top_client ] || continue
+		json_add_array; json_add_string '' "$b"; json_add_string '' "$([ "$c" = - ] || echo "$c")"; json_add_int '' "$a"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	json_add_array upstream
+	while read -r k a b c d; do
+		[ "$k" = upstream ] || continue
+		json_add_array; json_add_string '' "$a"; json_add_int '' "$b"; json_add_int '' "$c"; json_add_int '' "$d"
+		json_add_string '' "$(server_name "$a")"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	json_add_array upstream_hours
+	while read -r k a b; do
+		[ "$k" = upstream_hour ] || continue
+		json_add_array; json_add_int '' "$a"; json_add_int '' "$b"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	v=$(printf '%s\n' "$out" | sed -n 's/^upstream_age //p')
+	[ -z "$v" ] || json_add_int upstream_age "$v"
+	json_dump
+}
+
+# one page of the query log: 50 records, newest first
+m_get_querylog() {
+	local input filter page search out
+	read -r input
+	json_load "$input"
+	json_get_var filter filter
+	json_get_var page page
+	json_get_var search search
+	case "$filter" in all|blocked|allowed) ;; *) filter=all ;; esac
+	case "$page" in ''|*[!0-9]*) page=0 ;; esac
+	case "$search" in *[!A-Za-z0-9._:-]*) reply_fail "search: letters, digits and . _ : - only"; return ;; esac
+	[ -f "$STATS_SCRIPT" ] || { reply_fail "statistics are not installed"; return; }
+	out=$(sh "$STATS_SCRIPT" page "$filter" "$page" "$search" 2>&1) || { reply_fail "$out"; return; }
+	json_init
+	json_add_boolean ok 1
+	json_add_boolean more "$(printf '%s\n' "$out" | sed -n 's/^more //p')"
+	json_add_array rows
+	while IFS='	' read -r ts ip host type res name; do
+		case "$ts" in ''|more*) continue ;; esac
+		[ "$host" != - ] || host=''
+		json_add_array; json_add_int '' "$ts"; json_add_string '' "$ip"; json_add_string '' "$host"
+		json_add_string '' "$type"; json_add_string '' "$res"; json_add_string '' "$name"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	json_dump
+}
+
+m_set_stats() {
+	local input mode
+	read -r input
+	json_load "$input"
+	json_get_var mode mode
+	case "$mode" in off|counts|log) ;; *) reply_fail "mode must be off, counts or log"; return ;; esac
+	[ -f "$STATS_SCRIPT" ] || { reply_fail "statistics are not installed"; return; }
+	! stats_running || { reply_fail "the statistics switch is already running"; return; }
+	# it restarts dnsmasq and checks DNS: detach and let the page poll
+	if [ "$mode" = off ]; then
+		( setsid sh "$STATS_SCRIPT" off </dev/null >"$STATS_LOG" 2>&1 & )
+	else
+		( setsid sh "$STATS_SCRIPT" on "$mode" </dev/null >"$STATS_LOG" 2>&1 & )
+	fi
+	local i=0
+	while ! stats_running && [ "$i" -lt 2 ]; do sleep 1; i=$((i + 1)); done
 	json_init
 	json_add_boolean ok 1
 	json_dump
@@ -793,6 +928,9 @@ case "$1" in
 		json_add_object get_catalog; json_close_object
 		json_add_object get_doh_block; json_close_object
 		json_add_object set_doh_block; json_add_int enable 0; json_close_object
+		json_add_object get_stats; json_close_object
+		json_add_object get_querylog; json_add_string filter str; json_add_int page 0; json_add_string search str; json_close_object
+		json_add_object set_stats; json_add_string mode str; json_close_object
 		json_add_object log; json_close_object
 		json_dump
 		;;
@@ -810,6 +948,9 @@ case "$1" in
 			get_catalog) m_get_catalog ;;
 			get_doh_block) m_get_doh_block ;;
 			set_doh_block) m_set_doh_block ;;
+			get_stats) m_get_stats ;;
+			get_querylog) m_get_querylog ;;
+			set_stats) m_set_stats ;;
 			log) m_log ;;
 		esac
 		;;

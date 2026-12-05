@@ -489,9 +489,23 @@ step "adblock-lean-plus scripts"
 cp "$STAGE/adblock-lean/adblock-lean" "$SVC" && chmod 755 "$SVC" || die "can not write $SVC"
 mkdir -p /usr/lib/adblock-lean "$CFG" || die "can not create directories"
 for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.sh; do
-	cp "$f" /usr/lib/adblock-lean/ && chmod 644 "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
+	# a rename, not an overwrite: a script still running (the statistics collector) keeps reading its old file
+	cp "$f" "/usr/lib/adblock-lean/${f##*/}.new" && chmod 644 "/usr/lib/adblock-lean/${f##*/}.new" &&
+		mv "/usr/lib/adblock-lean/${f##*/}.new" "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
 done
 cp "$STAGE/adblock-lean/etc/adblock-lean/99-abl-hotplug.sh" "$CFG/" || die "can not write $CFG"
+# statistics (optional, off until switched on): the parser, and the service that runs the collector. Replaced with a
+# rename: the collector may be running from the old file
+for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.awk; do
+	cp "$f" "/usr/lib/adblock-lean/${f##*/}.new" && chmod 644 "/usr/lib/adblock-lean/${f##*/}.new" &&
+		mv "/usr/lib/adblock-lean/${f##*/}.new" "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
+done
+cp "$STAGE/adblock-lean/etc/init.d/adblock-lean-stats" /etc/init.d/adblock-lean-stats.new && chmod 755 /etc/init.d/adblock-lean-stats.new &&
+	mv /etc/init.d/adblock-lean-stats.new /etc/init.d/adblock-lean-stats || die "can not write /etc/init.d/adblock-lean-stats"
+# a running collector is ended; procd starts it again from the new files (a service restart would restart dnsmasq twice)
+for p in $(pgrep -f 'abl-stats.sh run' 2>/dev/null); do
+	kill "$p" 2>/dev/null && say "  statistics: the collector restarts with the new version"
+done
 md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh \
 	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh /usr/lib/adblock-lean/abl-native.sh > "$CFG/abl-reg.md5" || die "can not register files"
 # the init script of the native filter is always put in place (inert without the binary and without 'engine=native');
