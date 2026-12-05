@@ -29,17 +29,33 @@ native_unusable_reason()
 	[ "$(uci -q show dhcp | grep -c '=dnsmasq$')" = 1 ] || { echo "native engine needs exactly one dnsmasq section in /etc/config/dhcp"; return 1; }
 	[ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = 1 ] || { echo "dnsmasq option noresolv is not 1: the ISP resolvers would bypass the filter"; return 1; }
 	case "$(uci -q get https-dns-proxy.config.dnsmasq_config_update)" in ''|-) ;; *) echo "https-dns-proxy.config.dnsmasq_config_update is not '-': it would rewrite the server list"; return 1; esac
-	local servers
+	# the general servers (not '/domain/ip' ones) must be the filter alone
+	local servers s general=
 	servers="$(uci -q get dhcp.@dnsmasq[0].server)"
-	[ "${servers}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "dnsmasq 'server' list is not the filter alone ('${servers}'): run 'native apply' (guarded)"; return 1; }
+	for s in ${servers}; do case "${s}" in /*) ;; *) general="${general:+${general} }${s}" ;; esac; done
+	[ "${general}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "the general dnsmasq servers are not the filter alone ('${general}'): apply the DNS change first (abl-native-uci.sh apply, guarded)"; return 1; }
 	:
+}
+
+# The dnsmasq 'server' list goes back to the DoH proxies and dnsmasq restarts: used when the engine can not run although the
+# change was applied (no binary, option switched back to dnsmasq, ...). Tests replace this function.
+native_revert_upstreams()
+{
+	if sh "${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh" revert 2>&1 | grep -q reverted
+	then
+		log_msg -yellow "The dnsmasq upstream servers were put back; restarting dnsmasq."
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	else
+		log_msg -red "Could not put the dnsmasq upstream servers back: DNS may not work. Run: sh ${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh revert"
+	fi
 }
 
 # Cached for one run. Logs the reason once when the option is native but the engine can not be used.
 native_active()
 {
 	[ -n "${NATIVE_STATE}" ] && { [ "${NATIVE_STATE}" = 1 ]; return; }
-	[ "${engine:-dnsmasq}" = native ] || { NATIVE_STATE=0; return 1; }
+	# engine=dnsmasq while the DNS change is applied: the user switched back, so dnsmasq gets its upstreams back
+	[ "${engine:-dnsmasq}" = native ] || { NATIVE_STATE=0; [ -f "${ABL_ENGINE_UCI_SAVED}" ] && native_revert_upstreams; return 1; }
 	local why
 	if why="$(native_unusable_reason)"
 	then
@@ -47,6 +63,8 @@ native_active()
 	else
 		NATIVE_STATE=0
 		log_msg -yellow "engine=native is not used: ${why}. Using the dnsmasq engine."
+		# dnsmasq must not be left pointing at a filter that is not going to run
+		[ -f "${ABL_ENGINE_UCI_SAVED}" ] && native_revert_upstreams
 	fi
 	[ "${NATIVE_STATE}" = 1 ]
 }
@@ -104,16 +122,35 @@ native_gen_blockset()
 # 1: set ID. True when the set is handled by the native engine in this run.
 native_set() { native_active; }
 
-# Starts the filter when it does not run; waits (max 10 s) for its control socket.
+# 1: set ID. Makes sure the filter runs on this set's index path: the file exists (an empty index when there is none yet:
+# dnsmasq forwards everything to the filter, so it has to run before the lists are downloaded), the pointer for the init script
+# says so, and the running process (if any) uses that path, else it is restarted. Waits (max 10 s) for the control socket.
 native_service_ensure()
 {
-	local i=0
-	[ -S "${ABL_ENGINE_SOCK}" ] && return 0
-	[ -x "${ABL_ENGINE_INIT}" ] || { reg_fail "native engine: init script ${ABL_ENGINE_INIT} is missing."; return 1; }
-	"${ABL_ENGINE_INIT}" start >/dev/null 2>&1
+	local i=0 idx dir
+	idx="$(native_index_path "${1}")" || return 1
+	dir="${idx%/*}"
+	try_mkdir -p "${dir}" || return 1
+	if [ ! -f "${idx}" ]
+	then
+		: | "${ABL_ENGINE_BIN}" mkindex "${idx}" >/dev/null 2>&1 || { reg_fail "native engine: can not create an empty index."; return 1; }
+		chmod 0644 "${idx}"
+	fi
+	native_set_ptr "${idx}" || return 1
+	if [ -S "${ABL_ENGINE_SOCK}" ]
+	then
+		case "$("${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" status 2>/dev/null)" in
+			*"path=${idx}"*) return 0 ;;
+		esac
+		[ -x "${ABL_ENGINE_INIT}" ] || { reg_fail "native engine: init script ${ABL_ENGINE_INIT} is missing."; return 1; }
+		"${ABL_ENGINE_INIT}" restart >/dev/null 2>&1
+	else
+		[ -x "${ABL_ENGINE_INIT}" ] || { reg_fail "native engine: init script ${ABL_ENGINE_INIT} is missing."; return 1; }
+		"${ABL_ENGINE_INIT}" start >/dev/null 2>&1
+	fi
 	while [ ${i} -lt 40 ]
 	do
-		[ -S "${ABL_ENGINE_SOCK}" ] && return 0
+		[ -S "${ABL_ENGINE_SOCK}" ] && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" status >/dev/null 2>&1 && return 0
 		sleep 1 2>/dev/null || :
 		i=$((i+1))
 	done
@@ -139,8 +176,7 @@ native_swap_in()
 	[ -f "${idx}" ] && [ ! -e "${idx}.bk" ] && { ln -f "${idx}" "${idx}.bk" 2>/dev/null || cp -p "${idx}" "${idx}.bk" || return 1; }
 	chmod 0644 "${idx}.new"
 	mv -f "${idx}.new" "${idx}" || return 1
-	native_set_ptr "${idx}" || return 1
-	native_service_ensure || return 1
+	native_service_ensure "${1}" || return 1
 	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
 	"${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" reload "${sum}" >/dev/null || { reg_fail "native engine: the filter did not load the new index."; return 1; }
 	:

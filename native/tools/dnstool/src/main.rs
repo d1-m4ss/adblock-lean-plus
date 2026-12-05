@@ -69,7 +69,7 @@ fn main() {
         }
         Some("fwd") => {
             let s = UdpSocket::bind(&a[2]).unwrap();
-            let up = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let up = UdpSocket::bind("0.0.0.0:0").unwrap();
             up.connect(&a[3]).unwrap();
             up.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut buf = [0u8; 4096];

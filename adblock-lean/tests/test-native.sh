@@ -58,10 +58,19 @@ UCI_NORESOLV=0; check "noresolv off" "$(why | tail -n1)" "rv=1"; UCI_NORESOLV=1
 UCI_UPDATE='*'; check "https-dns-proxy rewrites the list" "$(why | tail -n1)" "rv=1"; UCI_UPDATE=-
 UCI_UPDATE=; check "https-dns-proxy absent is fine" "$(why | tail -n1)" "rv=0"; UCI_UPDATE=-
 UCI_SERVER="127.0.0.1#5053 127.0.0.1#5054"; check "doh servers still listed (not applied)" "$(why | tail -n1)" "rv=1"
+UCI_SERVER="/lan.example/10.0.0.1 127.0.0.1#5359"; check "domain servers beside the filter are fine" "$(why | tail -n1)" "rv=0"
 UCI_SERVER="127.0.0.1#5359 8.8.8.8"; check "filter plus another server" "$(why | tail -n1)" "rv=1"; UCI_SERVER="127.0.0.1#5359"
 NATIVE_STATE= engine=dnsmasq; native_active; check "native_active off for dnsmasq" "${?}" "1"
 NATIVE_STATE= engine=native; native_active; check "native_active on" "${?}" "0"
 NATIVE_STATE=1
+# applied but not usable: the upstreams go back (the function is replaced here)
+REVERTED=0; native_revert_upstreams() { REVERTED=1; }
+ABL_ENGINE_UCI_SAVED="${T}/saved"; : > "${ABL_ENGINE_UCI_SAVED}"
+NATIVE_STATE= engine=dnsmasq; native_active; check "applied + engine=dnsmasq: reverted" "${REVERTED}" "1"; REVERTED=0
+NATIVE_STATE= engine=native UCI_NORESOLV=0; native_active; check "applied + not usable: reverted" "${REVERTED}" "1"
+REVERTED=0; rm -f "${ABL_ENGINE_UCI_SAVED}"; UCI_NORESOLV=1
+NATIVE_STATE= engine=native UCI_NORESOLV=0; native_active; check "not applied + not usable: nothing to revert" "${REVERTED}" "0"
+UCI_NORESOLV=1; NATIVE_STATE=1
 
 # ---- 2. native_gen_blockset: index instead of the dnsmasq text
 mkdir -p "${T}/parts" "${T}/proc"

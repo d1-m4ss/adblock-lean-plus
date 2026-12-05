@@ -2849,6 +2849,10 @@ do_start()
 
 	debug_msg "BLOCKSETS_TO_GEN:${BLOCKSETS_TO_GEN};BLOCKSETS_TO_INSTALL:${BLOCKSETS_TO_INSTALL};"
 
+	# native engine: dnsmasq's only upstream is the filter, and the lists are downloaded through dnsmasq: the filter must run
+	# (with the index it has, or an empty one) before anything is fetched
+	native_active && { native_service_ensure "${set_ids}" || exit 1; }
+
 	rm_conf_scripts "${set_ids}"
 	# dnsmasq still holds what it loaded; set again whenever dnsmasq is stopped or restarted from here on
 	DMSQ_TOUCHED=

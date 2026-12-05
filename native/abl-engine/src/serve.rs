@@ -826,7 +826,7 @@ fn control_reply(st: &State, line: &str) -> String {
         }
         ["status"] if st.stats.is_none() => {
             let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
-            return format!("mode=off\nindex={}\nkeys={}\nsha={:016x}\n", *st.index_note.lock().unwrap(), keys, sha(st));
+            return format!("mode=off\nindex={}\nkeys={}\nsha={:016x}\npath={}\n", *st.index_note.lock().unwrap(), keys, sha(st), st.cfg.index);
         }
         _ => {}
     }
@@ -844,7 +844,7 @@ fn control_reply(st: &State, line: &str) -> String {
             let (bytes, since, _) = stats.usage();
             let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
             format!(
-                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\nsha={:016x}\n",
+                "mode={}\nloaded=1\nstopped=\nswitching=0\ndata_kb={}\nlog_kb={}\nlost=0\nsegs=0\nsince={}\nindex={}\nkeys={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\nsha={:016x}\npath={}\n",
                 st.cfg.stats.as_deref().unwrap_or("off"),
                 bytes / 1024,
                 bytes / 1024,
@@ -856,7 +856,8 @@ fn control_reply(st: &State, line: &str) -> String {
                 st.ctr.cached.load(Relaxed),
                 st.ctr.forwarded.load(Relaxed),
                 st.ctr.failed.load(Relaxed),
-                sha(st)
+                sha(st),
+                st.cfg.index
             )
         }
         _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status | reload [sha]\n".into(),

@@ -11,6 +11,7 @@ UPS=/etc/adblock-lean/upstreams.conf
 RUN=/var/run/abl-engine
 
 start_service() {
+	[ -f /etc/adblock-lean/uci-servers.saved ] || return 0
 	if ! [ -x "${BIN}" ] || ! "${BIN}" --version >/dev/null 2>&1
 	then
 		logger -t abl-engine -p user.err "binary ${BIN} is missing: restoring the dnsmasq upstreams"
