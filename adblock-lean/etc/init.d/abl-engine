@@ -31,10 +31,12 @@ start_service() {
 	if id abl-engine >/dev/null 2>&1; then user=abl-engine; chown abl-engine "${RUN}"; fi
 	chmod 0750 "${RUN}"
 
+	local pf=
+	case "$("${BIN}" --api 2>/dev/null)" in [3-9]|[1-9][0-9]*) pf="--pause-file /var/run/abl-engine-idx/paused" ;; esac
 	procd_open_instance
 	procd_set_param command "${BIN}" serve --listen 127.0.0.1:5359 --index "${idx}" --upstreams-file "${UPS}" \
 		--cache 4096 --stats "${stats:-off}" --control "${RUN}/ctl.sock" --state "${RUN}/state" --marker "${RUN}/opening" \
-		--leases /tmp/dhcp.leases --pause-file /var/run/abl-engine-idx/paused
+		--leases /tmp/dhcp.leases ${pf}
 	procd_set_param respawn 3600 1 0
 	procd_set_param stderr 1
 	[ -n "${user}" ] && procd_set_param user "${user}"

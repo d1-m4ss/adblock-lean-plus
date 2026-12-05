@@ -32,7 +32,7 @@ fn main() {
         Some("keys") => return cmd_keys(&a),
         Some("serve") => return cmd_serve(&a),
         Some("check") => return cmd_check(&a),
-        Some("--api") => { println!("2"); return; } // what the shell scripts need: 2 = ctl reload/pause, sum, build --canary, --upstreams-file
+        Some("--api") => { println!("3"); return; } // what the shell scripts need: 3 = ctl reload/pause/resume, sum, build --canary, --upstreams-file, serve --pause-file
         Some("--version") | Some("version") => { println!("abl-engine {}", env!("CARGO_PKG_VERSION")); return; }
         Some("sum") => {
             match index::sum(a.get(2).map(|s| s.as_str()).unwrap_or("")) {

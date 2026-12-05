@@ -21,7 +21,7 @@ native_unusable_reason()
 {
 	[ "${engine:-dnsmasq}" = native ] || { echo "engine is not 'native'"; return 1; }
 	[ -x "${ABL_ENGINE_BIN}" ] && "${ABL_ENGINE_BIN}" --version >/dev/null 2>&1 || { echo "binary '${ABL_ENGINE_BIN}' is missing or does not run"; return 1; }
-	case "$("${ABL_ENGINE_BIN}" --api 2>/dev/null)" in 2|[3-9]|[1-9][0-9]*) ;; *) echo "binary '${ABL_ENGINE_BIN}' is too old for these scripts (needs API 2): update it"; return 1 ;; esac
+	case "$("${ABL_ENGINE_BIN}" --api 2>/dev/null)" in [3-9]|[1-9][0-9]*) ;; *) echo "binary '${ABL_ENGINE_BIN}' is too old for these scripts (needs API 3): update it"; return 1 ;; esac
 	local ids="${SET_IDS}"
 	case "${ids# }" in ''|*" "*) echo "native engine supports exactly one blockset (found: '${ids}')"; return 1; esac
 	local inst
@@ -249,18 +249,23 @@ native_conf_unchanged()
 
 # a domain-specific server (/domain/ip) that is not on loopback: add-subnet would send the client's address to it
 native_ext_domain_server() {
-	local e
+	local e a had_f=
+	case "$-" in *f*) had_f=1 ;; esac
 	set -f
 	for e in $(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null); do
-		case "${e}" in /*/127.*|/*/::1*|/*/\#|/*/) ;; /*) set +f; return 0 ;; esac
+		a="${e##*/}"
+		case "${e}" in
+			/*) case "${a}" in 127.*|::1|''|\#) ;; *) [ -n "${had_f}" ] || set +f; return 0 ;; esac ;;
+		esac
 	done
-	set +f
+	[ -n "${had_f}" ] || set +f
 	return 1
 }
 # dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size)
 native_conf_has() {
 	( set +f; grep -qsE "^${1}(=|\$)" /var/etc/dnsmasq.conf.* /etc/dnsmasq.conf 2>/dev/null ) && return 0
 	[ "${1}" = cache-size ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null)" ] && return 0
+	[ "${1}" = add-subnet ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].addsubnet 2>/dev/null)" ] && return 0
 	return 1
 }
 # stop / pause: the filter forwards everything. A file made by root says so (it survives a restart of the filter, which

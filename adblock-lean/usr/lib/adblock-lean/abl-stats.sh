@@ -348,13 +348,13 @@ native_cleanup() {
 }
 native_on() {
 	case "$1" in counts|log) ;; *) die "mode must be counts or log" ;; esac
-	native_cleanup; ${SVC} disable >/dev/null 2>&1
+	native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1
 	mkdir -p "${CFG_DIR}" && echo "mode=$1" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"
 	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
 	say "statistics on ($1)"
 }
 native_off() {
-	native_cleanup; ${SVC} disable >/dev/null 2>&1
+	native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1
 	rm -f "${MODE_FILE}"
 	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
 	say "statistics off"
