@@ -1,0 +1,3 @@
+ok.example.com
+rogue name.com
+later bad!.com

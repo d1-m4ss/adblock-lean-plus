@@ -1,0 +1,2 @@
+ok.example.com
+# last is comment

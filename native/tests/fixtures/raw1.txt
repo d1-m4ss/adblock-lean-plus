@@ -1,0 +1,16 @@
+﻿Bom.Example.com
+[Adblock Plus]
+! x
+  ! y
+# c
+ok.example.com # t
+site.com##.banner
+##.ad
+
+  spaced.example.com  
+UPPER.COM
+bad_entry.com
+noTLD
+x.com#@#.y
+z.com#$#a b
+last.example.com

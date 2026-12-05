@@ -1,0 +1,16 @@
+||blocked.example.com^
+@@||blocked.example.com^
+||imp.example.com^$important
+@@||imp.example.com^
+@@||imp2.example.com^$important
+||imp2.example.com^$important
+||bad.example.com^
+||bad.example.com^$badfilter
+||bad2.example.com^$important
+||bad2.example.com^$important,badfilter
+||bad3.example.com^$dnsrewrite=nxdomain,important
+||bad3.example.com^$important,dnsrewrite=nxdomain,badfilter
+@@||allowbad.example.com^
+@@||allowbad.example.com^$badfilter
+PLAIN.Example.Com
+||X.Example.Com^$IMPORTANT

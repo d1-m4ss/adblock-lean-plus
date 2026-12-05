@@ -1,0 +1,19 @@
+0.0.0.0 a.com
+0.0.0.0 a.com
+0.0.0.0 x.a.com
+0.0.0.0 a-b.com
+0.0.0.0 x.a-b.com
+0.0.0.0 x.a.com.b.com
+0.0.0.0 0.0.0.0
+:: ::
+0.0.0.0 ::
+127.0.0.1 localhost
+:: ipv6.example.com
+0.0.0.0	 tab.example.com
+0.0.0.0 nodot
+0.0.0.0 a..b.com
+0.0.0.0 Upper.Case.com
+0.0.0.0 comment.com # trailing
+0.0.0.0 cr.example.com
+  0.0.0.0 indented.com
+0.0.0.0a.com
