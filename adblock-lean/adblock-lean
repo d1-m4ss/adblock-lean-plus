@@ -953,6 +953,12 @@ mk_upgrade_keep_file()
 			"${ABL_CFG_DIR:?}/luci-subscriptions" \
 			"${ABL_CFG_DIR:?}/doh-added-by-installer" \
 			"${ABL_CFG_DIR:?}/doh-block" \
+			"/usr/libexec/adblock-lean/abl-engine" \
+			"/etc/init.d/abl-engine" \
+			"/etc/rc.d/S18abl-engine" \
+			"${ABL_CFG_DIR:?}/native-index" \
+			"${ABL_CFG_DIR:?}/upstreams.conf" \
+			"${ABL_CFG_DIR:?}/uci-servers.saved" \
 			"${ABL_CFG_DIR:?}/ntp-exceptions-added-by-installer" \
 			"/usr/sbin/adblock-lean-plus-update" \
 			"/usr/sbin/adblock-lean-plus-uninstall" \
@@ -1025,10 +1031,21 @@ mk_early_boot_script()
 		done
 		[ -z "${changed}" ] || uci commit dhcp
 	)
+	# engine=native: the only upstream of dnsmasq is the filter (abl-engine). Without its binary (a firmware upgrade) there
+	# is no filter: the upstreams saved by 'abl-native-uci.sh apply' go back before dnsmasq starts.
+	native_fallback()
+	(
+		[ -f @CFG_DIR@/uci-servers.saved ] || exit 0
+		bin="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
+		[ -x "${bin}" ] && "${bin}" --version >/dev/null 2>&1 && exit 0
+		logger -t adblock-lean-early -p user.warn "the native engine binary is missing: restoring the dnsmasq upstreams"
+		sh "${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh" revert 2>&1 | logger -t adblock-lean-early
+	)
 	boot()
 	{
 		local f conf_dirs file md5 set_id conf_dir cfg cfg_dirs
 		doh_fallback
+		native_fallback
 		for f in @CFG_DIR@/boot-cs.*
 		do
 			[ -f "${f}" ] || continue
@@ -3672,6 +3689,19 @@ disable()
 		rm_cron_job
 		rc_disable && ! rc_enabled ||
 			{ reg_fail "Failed to disable the adblock-lean service"; local rv=1; }
+		# engine=native: dnsmasq gets its own upstream servers back before the filter goes (a disabled blocker has no filter)
+		if [ -f "${ABL_CFG_DIR}/uci-servers.saved" ]
+		then
+			if sh "${ABL_LIB_DIR}/abl-native-uci.sh" revert 2>&1 | grep -q reverted
+			then
+				"${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}" stop >/dev/null 2>&1
+				"${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}" disable >/dev/null 2>&1
+				/etc/init.d/dnsmasq restart >/dev/null 2>&1
+			else
+				reg_fail "Failed to give dnsmasq its upstream servers back: the native filter is left running"
+				local rv=1
+			fi
+		fi
 		STOP_NOEXIT=1 stop
 	else
 		reg_msg "The adblock-lean service is already disabled."

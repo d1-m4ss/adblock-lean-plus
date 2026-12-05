@@ -190,6 +190,32 @@ calls="$(awk '/^try_install_blocksets\(\)/ { on = 1 } on && /lookup_test_doms td
 	on && l && NR == l + 2 { print; exit }' "${B}/usr/lib/adblock-lean/abl-manage.sh")"
 check "try_install_blocksets calls it after the lookups" "${calls}" '		keep_if_upstream_down checked_ok_ids "${td_recs}"'
 
+### native engine: no binary, no filter -> the saved upstreams go back before dnsmasq starts
+
+# 1: binary present (1/0) 2: saved list present (1/0); sets got: the servers of the dnsmasq section
+early_native() {
+	rm -rf "${T}/uci" "${T}/uci-save" "${T}/logger.out" "${T}/priv"; mkdir -p "${T}/uci" "${T}/uci-save"
+	printf "config dnsmasq 'main'\n\tlist server '/lan.example/10.0.0.1'\n\tlist server '127.0.0.1#5359'\n\toption noresolv '1'\n" > "${T}/uci/dhcp"
+	rm -f "${ABL_CFG_DIR}/doh-added-by-installer" "${ABL_CFG_DIR}/uci-servers.saved"
+	[ "${2}" = 1 ] && printf '127.0.0.1#5053\n127.0.0.1#5054\n' > "${ABL_CFG_DIR}/uci-servers.saved"
+	printf '#!/bin/sh\n[ "$1" = --version ] && echo ok\n' > "${T}/engine"; chmod +x "${T}/engine"
+	[ "${1}" = 1 ] || rm -f "${T}/engine"
+	(
+		PATH="${T}/bin:${PATH}" DOH_INIT="${T}/doh-init" ABL_ENGINE_BIN="${T}/engine" ABL_LIB_DIR="${B}/usr/lib/adblock-lean" \
+		ABL_UCI_CONFDIR="${T}/uci" ABL_UCI_PRIV="${T}/priv" ABL_ENGINE_UPSTREAMS="${T}/ups" ABL_ENGINE_UCI_SAVED="${ABL_CFG_DIR}/uci-servers.saved"
+		export ABL_ENGINE_BIN ABL_UCI_CONFDIR ABL_UCI_PRIV ABL_ENGINE_UPSTREAMS ABL_ENGINE_UCI_SAVED
+		. "${ABL_EARLY_SERVICE_PATH}"
+		boot
+	)
+	got="$("${T}/bin/uci" -q show dhcp | sed -n -E "s/^dhcp\.([^.]*)\.server=/\1 server=/p")"
+}
+early_native 0 1
+check "native: binary gone, upstreams restored" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5053' '127.0.0.1#5054'"
+early_native 1 1
+check "native: binary present, nothing changed" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5359'"
+early_native 0 0
+check "native: not applied (no saved list), nothing changed" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5359'"
+
 if [ "${fails}" = 0 ]
 then echo "PASS ${n}/${n}"
 else echo "FAIL ${fails}/${n}"; exit 1

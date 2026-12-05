@@ -5,12 +5,14 @@
 # /tmp/adblock-lean-plus-install over SSH and runs it from there.
 set -u
 GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE='' INSTANCE='' PRESET='' LISTS=''
-UPGRADE=0 DRY=0 YES=0
+UPGRADE=0 DRY=0 YES=0 NATIVE=0 NATIVE_FILE=''
 for kv in "$@"; do
 	case "$kv" in
 		GUI=|GUI=[01]|DOH=|DOH=[01]|DOH_GUI=|DOH_GUI=[01]|USE_DOH=|USE_DOH=[01]|UTILS=|UTILS=[01]) eval "$kv" ;;
 		PERSIST=|PERSIST=[01]|START=|START=[01]|ENABLE=|ENABLE=[01]|UPGRADE=[01]|DRY=[01]|YES=[01]|LISTS=|LISTS=adguard) eval "$kv" ;;
 		PRESET=|PRESET=mini|PRESET=small|PRESET=medium|PRESET=large|PRESET=huge) eval "$kv" ;;
+		NATIVE=[01]) eval "$kv" ;;
+		NATIVE_FILE=*) NATIVE_FILE=${kv#NATIVE_FILE=} ;;
 		INSTANCE=*) INSTANCE=${kv#INSTANCE=}; case "$INSTANCE" in *[!A-Za-z0-9_]*) echo "bad instance name"; exit 1 ;; esac ;;
 		*) echo "unexpected argument: $kv"; exit 1 ;;
 	esac
@@ -491,7 +493,42 @@ for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.sh; do
 done
 cp "$STAGE/adblock-lean/etc/adblock-lean/99-abl-hotplug.sh" "$CFG/" || die "can not write $CFG"
 md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh \
-	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh > "$CFG/abl-reg.md5" || die "can not register files"
+	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh /usr/lib/adblock-lean/abl-native.sh > "$CFG/abl-reg.md5" || die "can not register files"
+# the init script of the native filter is always put in place (inert without the binary and without 'engine=native');
+# the binary only with --native
+cp "$STAGE/adblock-lean/etc/init.d/abl-engine" /etc/init.d/abl-engine.new && chmod 755 /etc/init.d/abl-engine.new &&
+	mv /etc/init.d/abl-engine.new /etc/init.d/abl-engine || die "can not write /etc/init.d/abl-engine"
+if [ "$NATIVE" = 1 ]; then
+	step "native engine (abl-engine)"
+	[ "$(uname -m)" = aarch64 ] || die "--native: the engine is built for aarch64 (GL-MT6000 Flint 2); this router is $(uname -m)"
+	ver=$(sed -n 's/^ABL_VERSION=//p' "$SVC")
+	bin_new=/usr/libexec/adblock-lean/abl-engine.new
+	mkdir -p /usr/libexec/adblock-lean || die "can not create /usr/libexec/adblock-lean"
+	if [ -n "$NATIVE_FILE" ]; then
+		[ -f "$NATIVE_FILE" ] || die "--native-file: $NATIVE_FILE not found"
+		cp "$NATIVE_FILE" "$bin_new" || die "can not copy the engine"
+		want=''; [ -f "$NATIVE_FILE.sha256" ] && want=$(awk '{ print $1; exit }' "$NATIVE_FILE.sha256")
+	else
+		base="https://github.com/d1-m4ss/adblock-lean-plus/releases/download/v$ver"
+		say "  downloading abl-engine-aarch64-musl of version $ver"
+		( cd /tmp && rm -f ablp-SHA256SUMS && wget -q -T 60 -O ablp-SHA256SUMS "$base/SHA256SUMS" ) || die "can not download $base/SHA256SUMS (no release for this version?); a local file: --native-file PATH"
+		want=$(awk '$2 == "abl-engine-aarch64-musl" || $2 == "*abl-engine-aarch64-musl" { print $1; exit }' /tmp/ablp-SHA256SUMS); rm -f /tmp/ablp-SHA256SUMS
+		wget -q -T 120 -O "$bin_new" "$base/abl-engine-aarch64-musl" || { rm -f "$bin_new"; die "can not download the engine from $base"; }
+	fi
+	[ -n "$want" ] || { rm -f "$bin_new"; die "no SHA256 for the engine binary: refusing to install an unchecked file"; }
+	have=$(sha256sum "$bin_new" | awk '{ print $1 }')
+	[ "$have" = "$want" ] || { rm -f "$bin_new"; die "SHA256 of the engine does not match (expected $want, got $have)"; }
+	chmod 755 "$bin_new" && "$bin_new" --version >/dev/null 2>&1 || { rm -f "$bin_new"; die "the engine binary does not run on this router"; }
+	mv -f "$bin_new" /usr/libexec/adblock-lean/abl-engine || die "can not install the engine"
+	# the user the filter runs as (no shell, no home)
+	if ! id abl-engine >/dev/null 2>&1; then
+		grep -q '^abl-engine:' /etc/passwd || echo 'abl-engine:x:453:453:abl-engine:/var/run/abl-engine:/bin/false' >> /etc/passwd
+		grep -q '^abl-engine:' /etc/group || echo 'abl-engine:x:453:' >> /etc/group
+	fi
+	/etc/init.d/abl-engine enable >/dev/null 2>&1
+	say "  abl-engine $(/usr/libexec/adblock-lean/abl-engine --version): installed, init script enabled (S18)"
+	say "  the engine is OFF until you set engine=\"native\" and apply the DNS change (README: Native engine); nothing about DNS changed now"
+fi
 # the update and uninstall commands; replaced with a rename, as the update command may be the one running
 for c in get.sh:adblock-lean-plus-update uninstall.sh:adblock-lean-plus-uninstall; do
 	t=/usr/sbin/${c#*:}

@@ -248,6 +248,17 @@ if [ "$blocker" = 1 ]; then
 		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off 2>&1 | grep -E "ERROR|WARNING|changed" | sed 's/^/  /'
 		[ ! -f "$CFG/doh-block" ] || doh_ok=0
 	fi
+	# engine=native: the only upstream of dnsmasq is the filter. The DoH proxies go back first (the filter is removed below);
+	# when that fails, nothing of the native engine is removed.
+	native_ok=1
+	if [ -f "$CFG/uci-servers.saved" ]; then
+		if [ -f /usr/lib/adblock-lean/abl-native-uci.sh ] && sh /usr/lib/adblock-lean/abl-native-uci.sh revert 2>&1 | sed 's/^/  /' | grep -q reverted; then
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		else
+			native_ok=0
+			say "  WARNING: could not give dnsmasq its own upstream servers back; the native engine is left installed"
+		fi
+	fi
 	# adblock-lean's own uninstall: stops filtering, removes scripts, boot and cron entries and addnmounts.
 	# It always keeps the settings here: they (and the DoH marker among them) go at the end, once all else worked.
 	if [ "$doh_ok" = 0 ]; then
@@ -256,6 +267,13 @@ if [ "$blocker" = 1 ]; then
 		DO_DIALOGS=0 luci_uninstall_rm_config=n "$SVC" uninstall </dev/null >/dev/null 2>&1
 	else
 		rm -rf /usr/lib/adblock-lean	# left over from an interrupted removal
+	fi
+	if [ "$native_ok" = 1 ] && [ -e /etc/init.d/abl-engine ]; then
+		/etc/init.d/abl-engine stop >/dev/null 2>&1; /etc/init.d/abl-engine disable >/dev/null 2>&1
+		rm -f /etc/init.d/abl-engine /usr/libexec/adblock-lean/abl-engine /etc/rc.d/S18abl-engine
+		rmdir /usr/libexec/adblock-lean 2>/dev/null
+		rm -rf /var/run/abl-engine
+		say "  native engine removed"
 	fi
 	if [ -e "$SVC" ] || [ -d /usr/lib/adblock-lean ]; then
 		say "  WARNING: '$SVC uninstall' did not finish (logread -e adblock-lean)"

@@ -20,6 +20,10 @@
 #   --lists adguard  add AdGuard DNS filter and AdGuard Popup Hosts to the preset's HaGeZi lists
 #   --persist / --no-persist  keep the blocklist on flash: filtering right after boot, but the file (several MB)
 #                  is rewritten on every update; for routers with eMMC/SSD or a USB stick
+# Native engine (Flint 2 only, aarch64; off by default, nothing changes in how DNS works until it is switched on):
+#   --native            install the abl-engine binary of this version from the GitHub release (SHA256 checked), its
+#                       init script and the user it runs as; the engine itself is switched on later (README)
+#   --native-file PATH  the same with a binary you have (still checked against PATH.sha256 if that file exists)
 # After install:
 #   --start / --no-start      download the lists and load them into dnsmasq now
 #   --enable / --no-enable    start at boot (also installs the early boot filter and the sysupgrade keep-file)
@@ -40,10 +44,12 @@ usage() { sed -n '2,/^set -eu$/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 # empty = not given: asked in a terminal
-GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE=''
+NATIVE='' NATIVE_FILE='' GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE=''
 INSTANCE='' PRESET='' LISTS='' UPGRADE=0 DRY=0 YES=0 HOST=''
 while [ $# -gt 0 ]; do
 	case "$1" in
+		--native) NATIVE=1 ;;
+		--native-file) NATIVE=1 NATIVE_FILE=${2:?--native-file needs a path}; shift ;;
 		--gui) GUI=1 ;;
 		--no-gui) GUI=0 ;;
 		--doh) DOH=1 ;;
@@ -83,7 +89,7 @@ for f in $FILES; do
 done
 
 set -- "GUI=$GUI" "DOH=$DOH" "DOH_GUI=$DOH_GUI" "USE_DOH=$USE_DOH" "UTILS=$UTILS" "INSTANCE=$INSTANCE" "PRESET=$PRESET" \
-	"LISTS=$LISTS" "PERSIST=$PERSIST" "START=$START" "ENABLE=$ENABLE" "UPGRADE=$UPGRADE" "DRY=$DRY" "YES=$YES"
+	"LISTS=$LISTS" "NATIVE=${NATIVE:-0}" "NATIVE_FILE=$NATIVE_FILE" "PERSIST=$PERSIST" "START=$START" "ENABLE=$ENABLE" "UPGRADE=$UPGRADE" "DRY=$DRY" "YES=$YES"
 
 # no router address: we are on the router, install from this directory
 [ -n "$HOST" ] || exec sh "$HERE/tools/remote-install.sh" "$@"
@@ -109,6 +115,14 @@ echo "Copying installation files to $HOST:$STAGE ..."
 ssh_r "rm -rf $STAGE && mkdir -p $STAGE && tar -C $STAGE -xof -" < "$ARCHIVE" ||
 	{ rm -f "$ARCHIVE"; echo "could not copy the files to the router" >&2; exit 1; }
 rm -f "$ARCHIVE"
+
+# a local binary for --native-file goes along (the router has no access to this computer's disk)
+if [ -n "$NATIVE_FILE" ]; then
+	[ -f "$NATIVE_FILE" ] || { echo "--native-file: $NATIVE_FILE not found" >&2; exit 1; }
+	ssh_r "cat > $STAGE/abl-engine-aarch64-musl" < "$NATIVE_FILE" || { echo "could not copy the engine binary" >&2; exit 1; }
+	[ ! -f "$NATIVE_FILE.sha256" ] || ssh_r "cat > $STAGE/abl-engine-aarch64-musl.sha256" < "$NATIVE_FILE.sha256" || exit 1
+	set -- "$@" "NATIVE_FILE=$STAGE/abl-engine-aarch64-musl"
+fi
 
 # a terminal on the router side, so the installer can ask its questions
 TTY=''; [ -t 0 ] && TTY=-t

@@ -14,7 +14,7 @@ start_service() {
 	if ! [ -x "${BIN}" ] || ! "${BIN}" --version >/dev/null 2>&1
 	then
 		logger -t abl-engine -p user.err "binary ${BIN} is missing: restoring the dnsmasq upstreams"
-		[ -x /usr/lib/adblock-lean/abl-native-revert.sh ] && sh /usr/lib/adblock-lean/abl-native-revert.sh
+		[ -f /usr/lib/adblock-lean/abl-native-uci.sh ] && sh /usr/lib/adblock-lean/abl-native-uci.sh revert
 		return 1
 	fi
 	local idx

@@ -1,0 +1,57 @@
+#!/bin/sh
+# Tests abl-native-uci.sh (apply/revert of the dnsmasq 'server' list) on a copy of /etc/config/dhcp with the real uci.
+# usage: sh tests/test-native-uci.sh   (runs on OpenWrt, only in a temporary directory)
+# Prints one line per failed check and 'PASS n/n' or 'FAIL k/n' at the end; exit code 0 only on PASS.
+B="$(cd "$(dirname "$0")/.." && pwd)"
+command -v uci >/dev/null 2>&1 || { echo "SKIP: no uci"; exit 0; }
+T="$(mktemp -d)" || exit 1
+trap 'rm -rf "${T}"' EXIT
+S="${B}/usr/lib/adblock-lean/abl-native-uci.sh"
+n=0 fails=0
+check() { n=$((n+1)); [ "${2}" = "${3}" ] && return 0; fails=$((fails+1)); printf 'FAIL %s\n  expected: %s\n  got:      %s\n' "${1}" "${3}" "${2}"; }
+mkdir -p "${T}/conf" "${T}/bin"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo abl-engine-test\n' > "${T}/bin/engine"; chmod +x "${T}/bin/engine"
+run() { ABL_UCI_CONFDIR="${T}/conf" ABL_UCI_PRIV="${T}/priv" ABL_ENGINE_UPSTREAMS="${T}/ups" ABL_ENGINE_UCI_SAVED="${T}/saved" ABL_ENGINE_BIN="${T}/bin/engine" sh "${S}" "${1}" 2>&1; }
+servers() { uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].server; }
+fresh() { # 1: servers (space separated), 2: noresolv
+	rm -rf "${T}/priv" "${T}/ups" "${T}/saved"
+	printf "config dnsmasq\n\toption noresolv '%s'\n\toption cachesize '1000'\n" "${2:-1}" > "${T}/conf/dhcp"
+	for s in ${1}; do printf "\tlist server '%s'\n" "${s}" >> "${T}/conf/dhcp"; done
+	printf "config dhcp 'lan'\n\toption interface 'lan'\n" >> "${T}/conf/dhcp"
+	rm -f "${T}/conf/https-dns-proxy"
+}
+fresh "127.0.0.1#5053 127.0.0.1#5054 /lan.example/10.0.0.1 127.0.0.1#5055"
+check "status before" "$(run status)" "not applied"
+check "apply" "$(run apply)" "applied"
+check "servers after apply" "$(servers)" "/lan.example/10.0.0.1 127.0.0.1#5359"
+check "upstreams file" "$(tr '\n' ' ' < "${T}/ups")" "127.0.0.1:5053 127.0.0.1:5054 127.0.0.1:5055 "
+check "other options kept" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize) $(uci -c "${T}/conf" -q get dhcp.lan.interface)" "1000 lan"
+check "status after" "$(run status)" "applied"
+check "apply again is a no-op" "$(run apply)" "already applied"
+check "revert" "$(run revert)" "reverted"
+check "servers after revert (the domain server stays, the proxies are back)" "$(servers)" "/lan.example/10.0.0.1 127.0.0.1#5053 127.0.0.1#5054 127.0.0.1#5055"
+check "saved file removed" "$([ -e "${T}/saved" ] && echo left || echo gone)" "gone"
+check "revert again is a no-op" "$(run revert)" "not applied"
+# refusals: nothing changes
+fresh "127.0.0.1#5053" 0; out="$(run apply)"; check "refused without noresolv" "$(servers)|${out##*: }" "127.0.0.1#5053|resolvers of the ISP would bypass the filter"
+fresh "8.8.8.8"; run apply >/dev/null; check "refused: a non-loopback general server" "$(servers)" "8.8.8.8"
+fresh "/only.example/1.1.1.1"; run apply >/dev/null; check "refused: no general servers" "$(servers)" "/only.example/1.1.1.1"
+fresh "127.0.0.1#5053"; printf "config https-dns-proxy 'config'\n\toption dnsmasq_config_update '*'\n" > "${T}/conf/https-dns-proxy"
+run apply >/dev/null; check "refused: https-dns-proxy rewrites the list" "$(servers)" "127.0.0.1#5053"
+fresh "127.0.0.1#5053"; printf "config https-dns-proxy 'config'\n\toption dnsmasq_config_update '-'\n" > "${T}/conf/https-dns-proxy"
+check "allowed with '-'" "$(run apply)" "applied"
+fresh "127.0.0.1#5053"; ABL_ENGINE_BIN_SAVE=1; mv "${T}/bin/engine" "${T}/bin/engine.off"
+run apply >/dev/null; check "refused: no binary" "$(servers)" "127.0.0.1#5053"
+mv "${T}/bin/engine.off" "${T}/bin/engine"
+# a revert works without the binary (this is what the early boot does)
+fresh "127.0.0.1#5053 127.0.0.1#5054"; run apply >/dev/null; mv "${T}/bin/engine" "${T}/bin/engine.off"
+check "revert without binary" "$(run revert)" "reverted"
+check "servers back" "$(servers)" "127.0.0.1#5053 127.0.0.1#5054"
+# other pending changes (LuCI) are not committed by us
+mv "${T}/bin/engine.off" "${T}/bin/engine"; fresh "127.0.0.1#5053"
+uci -c "${T}/conf" set dhcp.lan.interface=other   # pending, not committed (default delta dir)
+run apply >/dev/null
+check "foreign pending change not committed" "$(grep -c "interface 'other'" "${T}/conf/dhcp")" "0"
+uci -c "${T}/conf" revert dhcp 2>/dev/null
+[ "${fails}" = 0 ] && echo "PASS ${n}/${n}" || echo "FAIL ${fails}/${n}"
+[ "${fails}" = 0 ]
