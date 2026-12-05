@@ -2,6 +2,7 @@
 
 pub const T_OPT: u16 = 41;
 
+#[derive(Clone)]
 pub struct Query {
     pub id: u16,
     pub flags: u16,

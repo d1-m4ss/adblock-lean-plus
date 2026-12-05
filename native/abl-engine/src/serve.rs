@@ -6,7 +6,7 @@ use crate::index;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -99,7 +99,28 @@ pub struct State {
     cache: Mutex<Cache>,
     pub ctr: Counters,
     tcp_conns: AtomicUsize,
+    pending: Mutex<HashMap<u16, Pending>>,
+    next_id: AtomicU16,
+    up_sock: UdpSocket, // one socket for all UDP upstream traffic; replies are matched by our own id
 }
+
+/// A UDP query waiting for an upstream answer. No thread waits for it: the reader and timer threads finish it.
+struct Pending {
+    client: SocketAddr,
+    sock: Arc<UdpSocket>,
+    pkt: Vec<u8>, // the client's packet (id and question case go back into the answer)
+    q: Query,
+    uq: Vec<u8>, // upstream query, id already ours
+    cur: usize,
+    tried: Vec<usize>,
+    sent: Instant,
+    started: Instant,
+    last_bad: Option<Vec<u8>>,
+}
+
+const ATTEMPT_MS: u64 = 800;
+const TOTAL_MS: u64 = 2500;
+const PENDING_MAX: usize = 8192;
 
 fn load_index(path: &str) -> Result<Idx, String> {
     let (flags, keys) = index::read(path)?;
@@ -143,6 +164,9 @@ impl State {
             cache: Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new(), cap, bytes: 0 }),
             ctr: Counters::default(),
             tcp_conns: AtomicUsize::new(0),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU16::new(std::process::id() as u16),
+            up_sock: UdpSocket::bind("127.0.0.1:0").or_else(|_| UdpSocket::bind("0.0.0.0:0")).map_err(|e| e.to_string())?,
         }))
     }
 
@@ -219,42 +243,6 @@ impl State {
         matches!(r[3] & 0xf, 2 | 5)
     }
 
-    fn forward_udp(&self, uq: &[u8], q: &Query, sock: &UdpSocket) -> Option<Vec<u8>> {
-        let mut buf = [0u8; 4096];
-        let mut last_bad: Option<Vec<u8>> = None;
-        let deadline = Instant::now() + Duration::from_millis(2500);
-        for i in self.order() {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let t = Instant::now();
-            if sock.send_to(uq, self.ups[i].addr).is_err() {
-                self.note(i, false, 0);
-                continue;
-            }
-            loop {
-                match sock.recv_from(&mut buf) {
-                    Ok((n, from)) if from == self.ups[i].addr && n >= 12 && buf[..2] == uq[..2] && dns::same_question(&buf[..n], uq, q.qend) => {
-                        if Self::bad_rcode(&buf[..n]) {
-                            self.note(i, false, 0);
-                            last_bad = Some(buf[..n].to_vec());
-                        } else {
-                            self.note(i, true, t.elapsed().as_micros() as u64);
-                            return Some(buf[..n].to_vec());
-                        }
-                        break;
-                    }
-                    Ok(_) => continue, // late, foreign or mismatching packet
-                    Err(_) => {
-                        self.note(i, false, 0);
-                        break;
-                    }
-                }
-            }
-        }
-        last_bad
-    }
-
     fn forward_tcp(&self, uq: &[u8], q: &Query) -> Option<Vec<u8>> {
         let mut last_bad: Option<Vec<u8>> = None;
         for i in self.order() {
@@ -288,49 +276,177 @@ impl State {
         last_bad
     }
 
-    /// One query -> one response (None: unparsable, no answer is sent). `tcp`: the client came over TCP.
-    pub fn handle(&self, pkt: &[u8], tcp: bool, usock: Option<&UdpSocket>) -> Option<Vec<u8>> {
+    /// Everything up to the upstream: Err(answer) when the filter itself answers, Ok((query, upstream query)) otherwise.
+    fn prepare(&self, pkt: &[u8], tcp: bool) -> Result<(Query, Vec<u8>), Option<Vec<u8>>> {
         self.ctr.total.fetch_add(1, Relaxed);
         let Some(q) = dns::parse_query(pkt) else {
             self.ctr.malformed.fetch_add(1, Relaxed);
-            return None;
+            return Err(None);
         };
-        let Some(idx) = self.idx.read().ok()?.clone() else {
+        let Some(idx) = self.idx.read().ok().and_then(|g| g.clone()) else {
             self.ctr.not_ready.fetch_add(1, Relaxed);
-            return Some(dns::servfail(pkt, &q));
+            return Err(Some(dns::servfail(pkt, &q)));
         };
         if let Some(t) = &self.cfg.test_domain {
             if q.qname.eq_ignore_ascii_case(t.as_bytes()) {
-                return Some(dns::null_answer(pkt, &q));
+                return Err(Some(dns::null_answer(pkt, &q)));
             }
         }
         if idx.verdict(&q.qname) == Verdict::Block {
             self.ctr.blocked.fetch_add(1, Relaxed);
-            return Some(dns::nxdomain(pkt, &q));
+            return Err(Some(dns::nxdomain(pkt, &q)));
         }
         if let Some(r) = self.cache_get(&q, pkt, tcp) {
             self.ctr.cached.fetch_add(1, Relaxed);
-            return Some(r);
+            return Err(Some(r));
         }
         let uq = dns::upstream_query(pkt, &q);
-        let resp = if tcp { self.forward_tcp(&uq, &q) } else { usock.and_then(|s| self.forward_udp(&uq, &q, s)) };
+        Ok((q, uq))
+    }
+
+    /// The answer for the client from an upstream answer (or SERVFAIL when there is none).
+    fn finish(&self, pkt: &[u8], q: &Query, resp: Option<Vec<u8>>, tcp: bool) -> Vec<u8> {
         match resp {
             Some(mut r) => {
                 self.ctr.forwarded.fetch_add(1, Relaxed);
                 if !tcp {
-                    self.cache_put(&q, &r);
+                    self.cache_put(q, &r);
                 }
                 r[..2].copy_from_slice(&pkt[..2]);
                 r[12..q.qend].copy_from_slice(&pkt[12..q.qend]);
-                if !tcp && r.len() > client_limit(&q) {
-                    return Some(dns::truncated(&r, q.qend));
+                if !tcp && r.len() > client_limit(q) {
+                    return dns::truncated(&r, q.qend);
                 }
-                Some(r)
+                r
             }
             None => {
                 self.ctr.failed.fetch_add(1, Relaxed);
-                Some(dns::servfail(pkt, &q))
+                dns::servfail(pkt, q)
             }
+        }
+    }
+
+    /// Synchronous path, used for TCP clients (one thread per connection) and by tests.
+    pub fn handle(&self, pkt: &[u8], tcp: bool) -> Option<Vec<u8>> {
+        match self.prepare(pkt, tcp) {
+            Err(r) => r,
+            Ok((q, uq)) => {
+                let resp = self.forward_tcp(&uq, &q);
+                Some(self.finish(pkt, &q, resp, tcp))
+            }
+        }
+    }
+
+    /// UDP client: answer from the filter or the cache at once, otherwise register the query and return.
+    pub fn handle_udp(&self, pkt: &[u8], from: SocketAddr, sock: &Arc<UdpSocket>) {
+        match self.prepare(pkt, false) {
+            Err(Some(r)) => {
+                let _ = sock.send_to(&r, from);
+            }
+            Err(None) => {}
+            Ok((q, mut uq)) => {
+                let mut id;
+                let mut map = match self.pending.lock() {
+                    Ok(m) => m,
+                    Err(_) => return,
+                };
+                if map.len() >= PENDING_MAX {
+                    drop(map);
+                    self.ctr.failed.fetch_add(1, Relaxed);
+                    let _ = sock.send_to(&dns::servfail(pkt, &q), from);
+                    return;
+                }
+                loop {
+                    id = self.next_id.fetch_add(1, Relaxed);
+                    if !map.contains_key(&id) {
+                        break;
+                    }
+                }
+                uq[..2].copy_from_slice(&id.to_be_bytes());
+                let order = self.order();
+                let cur = order[0];
+                map.insert(id, Pending { client: from, sock: sock.clone(), pkt: pkt.to_vec(), q, uq: uq.clone(), cur, tried: vec![cur], sent: Instant::now(), started: Instant::now(), last_bad: None });
+                drop(map);
+                if self.up_sock.send_to(&uq, self.ups[cur].addr).is_err() {
+                    self.advance(id, None); // counts as a failure of this attempt, tries the next upstream
+                }
+            }
+        }
+    }
+
+    /// The current attempt of `id` failed (timeout, send error, SERVFAIL): next upstream or give up.
+    fn advance(&self, id: u16, bad: Option<Vec<u8>>) {
+        let next = {
+            let Ok(mut map) = self.pending.lock() else { return };
+            let Some(mut p) = map.remove(&id) else { return };
+            self.note(p.cur, false, 0);
+            if bad.is_some() {
+                p.last_bad = bad;
+            }
+            let alive = p.started.elapsed() < Duration::from_millis(TOTAL_MS);
+            let cand = if alive { self.order().into_iter().find(|i| !p.tried.contains(i)) } else { None };
+            match cand {
+                Some(c) => {
+                    p.cur = c;
+                    p.tried.push(c);
+                    p.sent = Instant::now();
+                    let uq = p.uq.clone();
+                    map.insert(id, p);
+                    Ok((c, uq))
+                }
+                None => Err(p),
+            }
+        };
+        match next {
+            Ok((c, uq)) => {
+                if self.up_sock.send_to(&uq, self.ups[c].addr).is_err() {
+                    self.advance(id, None);
+                }
+            }
+            Err(p) => {
+                let r = self.finish(&p.pkt, &p.q, p.last_bad, false);
+                let _ = p.sock.send_to(&r, p.client);
+            }
+        }
+    }
+
+    /// Reader thread: one upstream datagram.
+    fn on_upstream(&self, buf: &[u8], from: SocketAddr) {
+        if buf.len() < 12 || buf[2] & 0x80 == 0 {
+            return;
+        }
+        let id = u16::from_be_bytes([buf[0], buf[1]]);
+        let done = {
+            let Ok(mut map) = self.pending.lock() else { return };
+            let ok = match map.get(&id) {
+                Some(p) => from == self.ups[p.cur].addr && dns::same_question(buf, &p.uq, p.q.qend),
+                None => false,
+            };
+            if !ok {
+                return; // late, foreign or mismatching
+            }
+            map.remove(&id).unwrap()
+        };
+        if Self::bad_rcode(buf) {
+            if let Ok(mut map) = self.pending.lock() {
+                map.insert(id, done);
+            }
+            self.advance(id, Some(buf.to_vec()));
+            return;
+        }
+        self.note(done.cur, true, done.sent.elapsed().as_micros() as u64);
+        let r = self.finish(&done.pkt, &done.q, Some(buf.to_vec()), false);
+        let _ = done.sock.send_to(&r, done.client);
+    }
+
+    /// Timer thread: attempts that got no answer in time move on.
+    fn sweep(&self) {
+        let due: Vec<u16> = match self.pending.lock() {
+            Ok(m) => m.iter().filter(|(_, p)| p.sent.elapsed() > Duration::from_millis(ATTEMPT_MS)).map(|(k, _)| *k).collect(),
+            Err(_) => return,
+        };
+        for id in due {
+            self.advance(id, None);
         }
     }
 }
@@ -398,24 +514,44 @@ pub fn run(cfg: Config) -> Result<(), String> {
             }
         });
     }
+    let usock = Arc::new(usock);
+    start_upstream_threads(&st)?;
     let mut hs = Vec::new();
     for _ in 0..workers {
         let st = st.clone();
-        let us = usock.try_clone().map_err(|e| e.to_string())?;
+        let us = usock.clone();
         hs.push(std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            let up = UdpSocket::bind("127.0.0.1:0").or_else(|_| UdpSocket::bind("0.0.0.0:0")).expect("upstream socket");
-            let _ = up.set_read_timeout(Some(Duration::from_millis(800)));
             let mut buf = [0u8; 4096];
             loop {
                 let Ok((n, from)) = us.recv_from(&mut buf) else { continue };
-                if let Some(r) = st.handle(&buf[..n], false, Some(&up)) {
-                    let _ = us.send_to(&r, from);
-                }
+                st.handle_udp(&buf[..n], from, &us);
             }
         }).map_err(|e| e.to_string())?);
     }
     for h in hs {
         let _ = h.join();
+    }
+    Ok(())
+}
+
+fn start_upstream_threads(st: &Arc<State>) -> Result<(), String> {
+    {
+        let st = st.clone();
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                if let Ok((n, from)) = st.up_sock.recv_from(&mut buf) {
+                    st.on_upstream(&buf[..n], from);
+                }
+            }
+        }).map_err(|e| e.to_string())?;
+    }
+    {
+        let st = st.clone();
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(50));
+            st.sweep();
+        }).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -436,7 +572,7 @@ fn tcp_conn(st: &State, mut c: TcpStream) -> std::io::Result<()> {
         let n = u16::from_be_bytes(l) as usize;
         let mut b = vec![0u8; n];
         c.read_exact(&mut b)?;
-        if let Some(r) = st.handle(&b, true, None) {
+        if let Some(r) = st.handle(&b, true) {
             let mut m = (r.len() as u16).to_be_bytes().to_vec();
             m.extend_from_slice(&r);
             c.write_all(&m)?;
@@ -568,10 +704,10 @@ mod tests {
     fn not_ready_answers_servfail_then_blocks_after_index() {
         let st = state(None);
         let q = query("a.example.org", false);
-        let r = st.handle(&q, false, None).unwrap();
+        let r = st.handle(&q, false).unwrap();
         assert_eq!(r[3] & 0xf, 2);
         let st = state(Some(&[("blocked.example", false)]));
-        let r = st.handle(&query("www.blocked.example", false), false, None).unwrap();
+        let r = st.handle(&query("www.blocked.example", false), false).unwrap();
         assert_eq!(r[3] & 0xf, 3);
     }
     #[test]
@@ -581,7 +717,86 @@ mod tests {
         std::fs::rename(&path, format!("{}.prev", path)).unwrap();
         std::fs::write(&path, b"garbage").unwrap();
         let st2 = State::new(Config { listen: String::new(), index: path, upstreams: vec!["127.0.0.1:9".parse().unwrap()], cache_size: 0, test_domain: None, workers: 1 }).unwrap();
-        let r = st2.handle(&query("x.old.example", false), false, None).unwrap();
+        let r = st2.handle(&query("x.old.example", false), false).unwrap();
         assert_eq!(r[3] & 0xf, 3);
+    }
+
+    /// fake upstream: `silent` never answers, otherwise answers every A query with 1.2.3.4
+    fn fake_upstream(silent: bool) -> SocketAddr {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = s.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            while let Ok((n, from)) = s.recv_from(&mut b) {
+                if silent {
+                    continue;
+                }
+                let q = &b[..n];
+                if let Some(p) = dns::parse_query(q) {
+                    let _ = s.send_to(&response(q, p.qend, 1, 60, 0), from);
+                }
+            }
+        });
+        addr
+    }
+    fn client() -> (Arc<UdpSocket>, SocketAddr) {
+        let c = UdpSocket::bind("127.0.0.1:0").unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(4000))).unwrap();
+        let a = c.local_addr().unwrap();
+        (Arc::new(c), a)
+    }
+    fn state_with(ups: Vec<SocketAddr>, blocked: &[&str]) -> Arc<State> {
+        let path = format!("{}/abl-serve-async-{}-{:?}", std::env::temp_dir().display(), std::process::id(), std::thread::current().id());
+        let mut k: Vec<u64> = blocked.iter().map(|n| index::key(n.as_bytes())).collect();
+        k.sort();
+        index::write(&path, 0, &k).unwrap();
+        let st = State::new(Config { listen: String::new(), index: path, upstreams: ups, cache_size: 0, test_domain: None, workers: 1 }).unwrap();
+        start_upstream_threads(&st).unwrap();
+        st
+    }
+    #[test]
+    fn silent_upstream_does_not_block_other_queries() {
+        let st = state_with(vec![fake_upstream(true)], &["blocked.example"]);
+        let (srv, _) = client();
+        let (c, _) = client();
+        let caddr = c.local_addr().unwrap();
+        for i in 0..100 {
+            st.handle_udp(&query(&format!("silent{}.example.org", i), false), caddr, &srv);
+        }
+        let t = Instant::now();
+        st.handle_udp(&query("www.blocked.example", false), caddr, &srv);
+        let mut b = [0u8; 512];
+        let (n, _) = c.recv_from(&mut b).unwrap();
+        assert_eq!(b[3] & 0xf, 3, "NXDOMAIN");
+        assert!(t.elapsed() < Duration::from_millis(200) && n > 12);
+    }
+    #[test]
+    fn dead_upstream_fails_over_to_the_next_one() {
+        let dead = fake_upstream(true);
+        let live = fake_upstream(false);
+        let st = state_with(vec![dead, live], &[]);
+        st.ups[1].ewma_us.store(50_000, Relaxed); // the dead one is tried first
+        let (srv, _) = client();
+        let (c, _) = client();
+        st.handle_udp(&query("a.example.org", false), c.local_addr().unwrap(), &srv);
+        let mut b = [0u8; 512];
+        let (n, _) = c.recv_from(&mut b).unwrap();
+        assert!(n > 12 && b[3] & 0xf == 0 && b[7] == 1, "answer from the live upstream");
+        assert_eq!(&b[..2], &[0x12, 0x34], "client id restored");
+        // the dead one is now penalised: the next query goes straight to the live one
+        let t = Instant::now();
+        st.handle_udp(&query("b.example.org", false), c.local_addr().unwrap(), &srv);
+        c.recv_from(&mut b).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(300));
+    }
+    #[test]
+    fn all_upstreams_silent_gives_servfail() {
+        let st = state_with(vec![fake_upstream(true), fake_upstream(true), fake_upstream(true)], &[]);
+        let (srv, _) = client();
+        let (c, _) = client();
+        st.handle_udp(&query("z.example.org", false), c.local_addr().unwrap(), &srv);
+        let mut b = [0u8; 512];
+        c.recv_from(&mut b).unwrap();
+        assert_eq!(b[3] & 0xf, 2);
     }
 }

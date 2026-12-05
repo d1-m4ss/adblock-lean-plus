@@ -102,6 +102,26 @@ fn main() {
             let p = |x: f64| lat[((lat.len() as f64 - 1.0) * x) as usize];
             println!("n={} fails={} p50={}us p90={}us p99={}us mean={}us", n, fails, p(0.5), p(0.9), p(0.99), lat.iter().sum::<u64>() / lat.len() as u64);
         }
+        Some("ask") => {
+            // dnstool ask <target> <name> [timeout_ms]: prints "rcode=N ms=M" or "timeout ms=M"
+            let to: u64 = a.get(4).and_then(|x| x.parse().ok()).unwrap_or(3000);
+            let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+            s.connect(&a[2]).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(to))).unwrap();
+            let mut q = vec![0xab, 0xcd, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            for l in a[3].split('.') {
+                q.push(l.len() as u8);
+                q.extend_from_slice(l.as_bytes());
+            }
+            q.extend_from_slice(&[0, 0, 1, 0, 1]);
+            let t = Instant::now();
+            s.send(&q).unwrap();
+            let mut r = [0u8; 4096];
+            match s.recv(&mut r) {
+                Ok(n) if n >= 12 => println!("rcode={} ms={}", r[3] & 0xf, t.elapsed().as_millis()),
+                _ => println!("timeout ms={}", t.elapsed().as_millis()),
+            }
+        }
         Some("fuzz") => {
             // mutated and random packets at the target; counts answers; the caller then checks that the target still works
             let n: usize = a[3].parse().unwrap();
