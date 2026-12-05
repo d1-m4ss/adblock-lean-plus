@@ -1,0 +1,11 @@
+# The crate has no dependencies: this keeps it that way and checks the licence of the crate itself.
+[licenses]
+allow = ["GPL-3.0-or-later", "GPL-3.0-only"]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

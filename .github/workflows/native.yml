@@ -1,0 +1,62 @@
+name: native
+
+# Builds and tests the Rust engine (native/abl-engine) and, on a version tag, attaches the router binary and SHA256SUMS to the release.
+on:
+  push:
+    tags: ['v*']
+    branches: ['**']
+    paths: ['native/**', '.github/workflows/native.yml', 'tools/native-*.sh']
+  pull_request:
+    paths: ['native/**', '.github/workflows/native.yml', 'tools/native-*.sh']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: unit tests and licences
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo test
+        working-directory: native/abl-engine
+        run: cargo test --release --locked
+      - name: cargo deny (licences, advisories, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: native/abl-engine/Cargo.toml
+          command: check
+
+  build:
+    name: aarch64-musl binary
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and check
+        run: sh tools/native-build.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abl-engine
+          path: dist/
+
+  release:
+    name: attach to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: abl-engine
+          path: dist
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the release itself is created by hand or by tools/release.sh; make it if it does not exist yet
+          gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 ||
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --notes "adblock-lean-plus ${GITHUB_REF_NAME}"
+          gh release upload "${GITHUB_REF_NAME}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
