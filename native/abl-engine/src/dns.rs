@@ -4,6 +4,7 @@ pub const T_OPT: u16 = 41;
 
 #[derive(Clone)]
 pub struct Query {
+    pub client: Option<std::net::IpAddr>, // the client address dnsmasq put into EDNS Client Subnet (add-subnet), if any
     pub id: u16,
     pub flags: u16,
     pub qname: Vec<u8>, // dotted, lower case, no trailing dot ("." for the root)
@@ -64,7 +65,11 @@ pub fn parse_query(b: &[u8]) -> Option<Query> {
         if !name.is_empty() {
             name.push(b'.');
         }
-        name.extend(b.get(i..i + l)?.iter().map(|c| c.to_ascii_lowercase()));
+        let lab = b.get(i..i + l)?;
+        if lab.contains(&b'.') {
+            return None; // would be read as two labels by the index and the cache key
+        }
+        name.extend(lab.iter().map(|c| c.to_ascii_lowercase()));
         i += l;
         if name.len() > 253 {
             return None;
@@ -77,6 +82,7 @@ pub fn parse_query(b: &[u8]) -> Option<Query> {
     let qclass = be16(b, i + 2)?;
     let qend = i + 4;
     let mut opt = None;
+    let mut client = None;
     let mut j = qend;
     for _ in 0..ar {
         j = skip_name(b, j)?;
@@ -84,15 +90,58 @@ pub fn parse_query(b: &[u8]) -> Option<Query> {
         let cls = be16(b, j + 2)?;
         let ttl = u32::from_be_bytes([*b.get(j + 4)?, *b.get(j + 5)?, *b.get(j + 6)?, *b.get(j + 7)?]);
         let rl = be16(b, j + 8)? as usize;
-        j += 10 + rl;
+        let rd = j + 10;
+        j = rd + rl;
         if j > b.len() {
             return None;
         }
         if t == T_OPT {
             opt = Some(Opt { udp_size: cls, ttl });
+            client = ecs_client(&b[rd..j]).or(client);
         }
     }
-    Some(Query { id: be16(b, 0)?, flags, qname: name, qtype, qclass, qend, opt })
+    Some(Query { id: be16(b, 0)?, flags, qname: name, qtype, qclass, qend, opt, client })
+}
+
+/// client address from an EDNS Client Subnet option (code 8) in OPT rdata
+fn ecs_client(rd: &[u8]) -> Option<std::net::IpAddr> {
+    let mut i = 0;
+    while i + 4 <= rd.len() {
+        let code = u16::from_be_bytes([rd[i], rd[i + 1]]);
+        let len = u16::from_be_bytes([rd[i + 2], rd[i + 3]]) as usize;
+        let o = rd.get(i + 4..i + 4 + len)?;
+        if code == 8 && o.len() >= 4 && o[2] > 0 {
+            let fam = u16::from_be_bytes([o[0], o[1]]);
+            let a = &o[4..];
+            return match fam {
+                1 if a.len() <= 4 => {
+                    let mut x = [0u8; 4];
+                    x[..a.len()].copy_from_slice(a);
+                    Some(std::net::IpAddr::from(x))
+                }
+                2 if a.len() <= 16 => {
+                    let mut x = [0u8; 16];
+                    x[..a.len()].copy_from_slice(a);
+                    Some(std::net::IpAddr::from(x))
+                }
+                _ => None,
+            };
+        }
+        i += 4 + len;
+    }
+    None
+}
+
+/// FORMERR for a packet that looks like a query but does not parse (nobody waits for a timeout)
+pub fn formerr(pkt: &[u8]) -> Option<Vec<u8>> {
+    if pkt.len() < 12 || pkt[2] & 0x80 != 0 {
+        return None;
+    }
+    let mut r = pkt[..12].to_vec();
+    r[2] = 0x80 | (pkt[2] & 0x01); // QR, RD echoed
+    r[3] = 1;
+    r[4..12].fill(0);
+    Some(r)
 }
 
 fn opt_rr(out: &mut Vec<u8>, udp: u16, ttl: u32) {
@@ -278,5 +327,19 @@ mod tests {
         for n in 0..g.len() {
             let _ = parse_query(&g[..n]);
         }
+    }
+
+    #[test]
+    fn client_address_from_ecs() {
+        let mut p = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1, 1, b'a', 0, 0, 1, 0, 1];
+        let opt = [0u8, 8, 0, 8, 0, 1, 32, 0, 10, 0, 0, 5]; // ECS: family 1, prefix 32, 10.0.0.5
+        p.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, 0, 0]);
+        p.extend_from_slice(&(opt.len() as u16).to_be_bytes());
+        p.extend_from_slice(&opt);
+        assert_eq!(parse_query(&p).unwrap().client, Some("10.0.0.5".parse().unwrap()));
+        // the helper query carries ECS 1.2.3.4 with prefix 0: no usable address of a client, still parsed
+        assert!(parse_query(&q("a.example", false)).unwrap().client.is_none());
+        // the client address never goes upstream
+        assert!(parse_query(&upstream_query(&p, &parse_query(&p).unwrap())).unwrap().client.is_none());
     }
 }

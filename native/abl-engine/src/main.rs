@@ -1,6 +1,7 @@
 mod build;
 mod dns;
 mod serve;
+mod stats;
 mod index;
 mod part;
 
@@ -31,7 +32,16 @@ fn main() {
         Some("keys") => return cmd_keys(&a),
         Some("serve") => return cmd_serve(&a),
         Some("check") => return cmd_check(&a),
+        Some("stats") => {
+            if a.len() < 4 { usage() }
+            match serve::stats_client(&a[2], &a[3..].join(" ")) {
+                Ok(t) => print!("{}", t),
+                Err(e) => { eprintln!("abl-engine stats: {}", e); std::process::exit(1) }
+            }
+            return;
+        }
         Some("dump") => return cmd_dump(&a),
+        Some("mkindex") => return cmd_mkindex(&a),
         _ => usage(),
     }
     let (mut fmt, mut ipv4) = (part::Format::Raw, false);
@@ -139,6 +149,20 @@ fn cmd_keys(a: &[String]) {
     for k in v { println!("{:016x}", k); }
 }
 
+// abl-engine mkindex OUT < names: an index of block entries from a list of names (tests, small setups)
+fn cmd_mkindex(a: &[String]) {
+    let Some(out) = a.get(2) else { usage() };
+    let mut b = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut b);
+    let mut v: Vec<u64> = b.split(|&c| c == b'\n').filter(|l| !l.is_empty()).map(|l| index::key(l)).collect();
+    v.sort_unstable();
+    v.dedup();
+    if let Err(e) = index::write(out, 0, &v) {
+        eprintln!("abl-engine mkindex: {}", e);
+        std::process::exit(1);
+    }
+}
+
 fn cmd_dump(a: &[String]) {
     match index::read(a.get(2).map(|s| s.as_str()).unwrap_or("")) {
         Ok((flags, keys)) => {
@@ -151,16 +175,21 @@ fn cmd_dump(a: &[String]) {
 
 // abl-engine serve --listen 127.0.0.1:5359 --index F --upstream 127.0.0.1:5053 [--upstream ...] [--cache N] [--test-domain D] [--workers N]
 fn cmd_serve(a: &[String]) {
-    let mut c = serve::Config { listen: "127.0.0.1:5359".into(), index: String::new(), upstreams: vec![], cache_size: 4096, test_domain: None, workers: 4 };
+    let mut c = serve::Config { listen: "127.0.0.1:5359".into(), index: String::new(), upstreams: vec![], cache_size: 4096, test_domain: None, workers: 4, stats: None, control: None, state: "/tmp/abl-stats.state".into(), leases: "/tmp/dhcp.leases".into(), marker: "/tmp/abl-engine.opening".into() };
     let mut i = 2;
     while i < a.len() {
         let v = a.get(i + 1).cloned().unwrap_or_default();
         match a[i].as_str() {
             "--listen" => c.listen = v,
             "--index" => c.index = v,
-            "--upstream" => match v.parse() { Ok(x) => c.upstreams.push(x), Err(_) => usage() },
+            "--upstream" => match v.parse::<std::net::SocketAddr>() { Ok(x) if x.ip().is_loopback() && x.is_ipv4() => c.upstreams.push(x), _ => { eprintln!("abl-engine serve: --upstream must be 127.x.x.x:port (the DoH proxies listen on loopback)"); usage() } },
             "--cache" => c.cache_size = v.parse().unwrap_or_else(|_| usage()),
             "--test-domain" => c.test_domain = Some(v),
+            "--stats" => c.stats = match v.as_str() { "counts" | "log" => Some(v), "off" => None, _ => usage() },
+            "--control" => c.control = Some(v),
+            "--state" => c.state = v,
+            "--leases" => c.leases = v,
+            "--marker" => c.marker = v,
             "--workers" => c.workers = v.parse().unwrap_or_else(|_| usage()),
             _ => usage(),
         }

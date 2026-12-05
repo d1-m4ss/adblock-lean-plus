@@ -1,0 +1,318 @@
+//! Statistics inside the filter: hourly counters, top lists, a ring of recent queries, upstream answer times.
+//! Output formats are the ones of `abl-stats.sh summary|page` (the LuCI pages stay unchanged).
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::Mutex;
+
+pub const RING_MAX: usize = 20_000; // recent queries kept in RAM (log mode)
+const NAMES_MAX: usize = 10_000; // distinct names kept per hour for the top lists
+const HOURS: usize = 24;
+pub const PAGE_ROWS: usize = 50;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Res {
+    Blocked,
+    Cached,
+    Forwarded,
+}
+
+impl Res {
+    fn ch(self) -> char {
+        match self {
+            Res::Blocked => 'b',
+            Res::Cached => 'c',
+            Res::Forwarded => 'a',
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+struct Hour {
+    t: u64, // hour start, epoch
+    total: u64,
+    blocked: u64,
+    cached: u64,
+    forwarded: u64,
+    top_b: HashMap<String, u64>,
+    top_c: HashMap<String, u64>, // clients
+}
+
+struct Rec {
+    t: u64,
+    client: Option<IpAddr>,
+    qtype: u16,
+    res: Res,
+    name: String,
+}
+
+#[derive(Default)]
+struct Up {
+    ms: u64,
+    sent: u64,
+    failed: u64,
+    seen: u64,
+}
+
+struct Inner {
+    hours: VecDeque<Hour>, // oldest first, the last one is the current hour
+    ring: VecDeque<Rec>,
+    log: bool,
+    ups: Vec<(String, Up)>,
+    up_hist: VecDeque<(u64, u64)>, // (hour, mean ms) of all upstreams
+}
+
+pub struct Stats(Mutex<Inner>);
+
+pub fn qtype_name(t: u16) -> String {
+    match t {
+        1 => "A".into(),
+        28 => "AAAA".into(),
+        5 => "CNAME".into(),
+        15 => "MX".into(),
+        16 => "TXT".into(),
+        12 => "PTR".into(),
+        2 => "NS".into(),
+        6 => "SOA".into(),
+        33 => "SRV".into(),
+        65 => "HTTPS".into(),
+        n => format!("TYPE{}", n),
+    }
+}
+
+impl Stats {
+    pub fn new(log: bool, upstreams: &[String]) -> Stats {
+        Stats(Mutex::new(Inner { hours: VecDeque::new(), ring: VecDeque::new(), log, ups: upstreams.iter().map(|s| (s.clone(), Up::default())).collect(), up_hist: VecDeque::new() }))
+    }
+
+    pub fn record(&self, now: u64, client: Option<IpAddr>, qtype: u16, name: &[u8], res: Res) {
+        let Ok(mut s) = self.0.lock() else { return };
+        let h = now / 3600 * 3600;
+        if s.hours.back().map_or(true, |x| x.t != h) {
+            s.hours.push_back(Hour { t: h, ..Default::default() });
+            while s.hours.len() > HOURS + 1 {
+                s.hours.pop_front();
+            }
+        }
+        let name = String::from_utf8_lossy(name).to_string();
+        let cur = s.hours.back_mut().unwrap();
+        cur.total += 1;
+        match res {
+            Res::Blocked => {
+                cur.blocked += 1;
+                if cur.top_b.len() < NAMES_MAX || cur.top_b.contains_key(&name) {
+                    *cur.top_b.entry(name.clone()).or_insert(0) += 1;
+                }
+            }
+            Res::Cached => cur.cached += 1,
+            Res::Forwarded => cur.forwarded += 1,
+        }
+        if let Some(c) = client {
+            let k = c.to_string();
+            if cur.top_c.len() < NAMES_MAX || cur.top_c.contains_key(&k) {
+                *cur.top_c.entry(k).or_insert(0) += 1;
+            }
+        }
+        if s.log {
+            if s.ring.len() >= RING_MAX {
+                s.ring.pop_front();
+            }
+            s.ring.push_back(Rec { t: now, client, qtype, res, name });
+        }
+    }
+
+    /// the answer time of an upstream (ms, 0 = failed attempt)
+    pub fn upstream(&self, idx: usize, ms: Option<u64>, now: u64) {
+        let Ok(mut s) = self.0.lock() else { return };
+        let Some((_, u)) = s.ups.get_mut(idx) else { return };
+        u.sent += 1;
+        match ms {
+            Some(m) => {
+                u.ms = if u.seen == 0 { m } else { (u.ms * 7 + m) / 8 };
+                u.seen = now;
+            }
+            None => u.failed += 1,
+        }
+        let h = now / 3600 * 3600;
+        let (sum, n) = s.ups.iter().filter(|(_, u)| u.seen > 0).fold((0u64, 0u64), |a, (_, u)| (a.0 + u.ms, a.1 + 1));
+        if n > 0 {
+            let mean = sum / n;
+            match s.up_hist.back_mut() {
+                Some(l) if l.0 == h => l.1 = (l.1 + mean) / 2,
+                _ => {
+                    s.up_hist.push_back((h, mean));
+                    while s.up_hist.len() > HOURS {
+                        s.up_hist.pop_front();
+                    }
+                }
+            }
+        }
+    }
+
+    /// `abl-stats.sh summary` format; `names`: client address -> host name (DHCP leases)
+    pub fn summary(&self, now: u64, host: &dyn Fn(&str) -> Option<String>) -> String {
+        let Ok(s) = self.0.lock() else { return String::new() };
+        let since = (now / 3600 - 23) * 3600;
+        let mut out = String::new();
+        let mut b: HashMap<&str, u64> = HashMap::new();
+        let mut c: HashMap<&str, u64> = HashMap::new();
+        for h in s.hours.iter().filter(|h| h.t >= since) {
+            out += &format!("hour {} {} {} {} {}\n", h.t, h.total, h.blocked, h.cached, h.forwarded);
+            for (k, v) in &h.top_b {
+                *b.entry(k).or_insert(0) += v;
+            }
+            for (k, v) in &h.top_c {
+                *c.entry(k).or_insert(0) += v;
+            }
+        }
+        let top = |m: HashMap<&str, u64>, n: usize| -> Vec<(u64, String)> {
+            let mut v: Vec<(u64, String)> = m.into_iter().map(|(k, c)| (c, k.to_string())).collect();
+            v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            v.truncate(n);
+            v
+        };
+        for (n, name) in top(b, 10) {
+            out += &format!("top_blocked {} {}\n", n, name);
+        }
+        for (n, addr) in top(c, 5) {
+            out += &format!("top_client {} {} {}\n", n, addr, host(&addr).unwrap_or_else(|| "-".into()));
+        }
+        let mut last = 0;
+        for (name, u) in &s.ups {
+            if u.seen > 0 {
+                out += &format!("upstream {} {} {} {}\n", name, u.ms, u.sent, u.failed);
+                last = last.max(u.seen);
+            }
+        }
+        if last > 0 {
+            out += &format!("upstream_age {}\n", now.saturating_sub(last));
+        }
+        for (h, ms) in s.up_hist.iter().filter(|(h, _)| *h >= since) {
+            out += &format!("upstream_hour {} {}\n", h, ms);
+        }
+        out
+    }
+
+    /// `abl-stats.sh page <all|blocked|allowed> <n> [search]`: 50 rows newest first, then "more 0|1"
+    pub fn page(&self, filter: &str, page: usize, search: &str, host: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+        if !matches!(filter, "all" | "blocked" | "allowed") {
+            return Err("filter: all, blocked or allowed".into());
+        }
+        if !search.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c)) {
+            return Err("search: letters, digits and . _ : - only".into());
+        }
+        let q = search.to_lowercase();
+        let Ok(s) = self.0.lock() else { return Ok("more 0\n".into()) };
+        let (from, to) = (page * PAGE_ROWS, page * PAGE_ROWS + PAGE_ROWS);
+        let mut got = 0usize;
+        let mut out = String::new();
+        let mut more = false;
+        for r in s.ring.iter().rev() {
+            let ok = match filter {
+                "all" => true,
+                "blocked" => r.res == Res::Blocked,
+                _ => r.res != Res::Blocked,
+            };
+            if !ok {
+                continue;
+            }
+            let addr = r.client.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
+            let hn = host(&addr);
+            if !q.is_empty() && !(r.name.to_lowercase().contains(&q) || addr.contains(&q) || hn.as_deref().map_or(false, |h| h.to_lowercase().contains(&q))) {
+                continue;
+            }
+            if got >= to {
+                more = true;
+                break;
+            }
+            if got >= from {
+                out += &format!("{}\t{}\t{}\t{}\t{}\t{}\n", r.t, addr, hn.unwrap_or_else(|| "-".into()), qtype_name(r.qtype), r.res.ch(), r.name);
+            }
+            got += 1;
+        }
+        out += &format!("more {}\n", more as u8);
+        Ok(out)
+    }
+
+    /// dump for a restart: counters survive a SIGTERM in /tmp (hours only; the ring is not kept)
+    pub fn dump_hours(&self) -> String {
+        let Ok(s) = self.0.lock() else { return String::new() };
+        s.hours.iter().map(|h| format!("{} {} {} {} {}\n", h.t, h.total, h.blocked, h.cached, h.forwarded)).collect()
+    }
+    pub fn load_hours(&self, text: &str, now: u64) {
+        let Ok(mut s) = self.0.lock() else { return };
+        for l in text.lines() {
+            let v: Vec<u64> = l.split(' ').filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 5 && v[0] + 25 * 3600 > now && s.hours.back().map_or(true, |x| x.t < v[0]) {
+                s.hours.push_back(Hour { t: v[0], total: v[1], blocked: v[2], cached: v[3], forwarded: v[4], ..Default::default() });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn nohost(_: &str) -> Option<String> {
+        None
+    }
+    fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+    #[test]
+    fn summary_has_the_script_format() {
+        let st = Stats::new(true, &["127.0.0.1#5053".into()]);
+        let t0 = 1_796_400_000u64 / 3600 * 3600;
+        for i in 0..5 {
+            st.record(t0 + i, ip("10.0.0.5"), 1, b"ads.example.com", Res::Blocked);
+        }
+        st.record(t0 + 9, ip("10.0.0.6"), 28, b"ok.example.org", Res::Forwarded);
+        st.record(t0 + 3700, ip("10.0.0.5"), 1, b"ok.example.org", Res::Cached);
+        st.upstream(0, Some(21), t0 + 3700);
+        st.upstream(0, None, t0 + 3701);
+        let s = st.summary(t0 + 3800, &|a| if a == "10.0.0.5" { Some("laptop".into()) } else { None });
+        let l: Vec<&str> = s.lines().collect();
+        assert_eq!(l[0], format!("hour {} 6 5 0 1", t0));
+        assert_eq!(l[1], format!("hour {} 1 0 1 0", t0 + 3600));
+        assert!(l.contains(&"top_blocked 5 ads.example.com"));
+        assert!(l.contains(&"top_client 6 10.0.0.5 laptop"));
+        assert!(l.contains(&"top_client 1 10.0.0.6 -"));
+        assert!(l.contains(&"upstream 127.0.0.1#5053 21 2 1"));
+        assert!(l.contains(&"upstream_age 100"));
+        assert!(l.iter().any(|x| x.starts_with("upstream_hour ")));
+    }
+    #[test]
+    fn page_is_newest_first_with_more_flag_and_search() {
+        let st = Stats::new(true, &[]);
+        for i in 0..120u64 {
+            let r = if i % 3 == 0 { Res::Blocked } else { Res::Forwarded };
+            st.record(1_796_400_000 + i, ip("10.0.0.5"), 1, format!("n{}.example", i).as_bytes(), r);
+        }
+        let h = |a: &str| if a == "10.0.0.5" { Some("Laptop".to_string()) } else { None };
+        let p0 = st.page("all", 0, "", &h).unwrap();
+        let l: Vec<&str> = p0.lines().collect();
+        assert_eq!(l.len(), 51);
+        assert!(l[0].ends_with("\tn119.example") && l[49].ends_with("\tn70.example") && l[50] == "more 1");
+        assert_eq!(l[0].split('\t').collect::<Vec<_>>()[1..5], ["10.0.0.5", "Laptop", "A", "a"]);
+        let p2 = st.page("all", 2, "", &h).unwrap();
+        assert!(p2.ends_with("n0.example\nmore 0\n") && p2.lines().count() == 21);
+        let b = st.page("blocked", 0, "", &h).unwrap();
+        assert_eq!(b.lines().count(), 41); // 40 blocked + more
+        assert!(b.ends_with("more 0\n"));
+        assert_eq!(st.page("all", 0, "LAPTOP", &h).unwrap().lines().count(), 51);
+        assert!(st.page("all", 0, "n11", &h).unwrap().lines().next().unwrap().ends_with("n119.example"));
+        assert!(st.page("x", 0, "", &h).is_err() && st.page("all", 0, "a b", &h).is_err());
+    }
+    #[test]
+    fn counts_mode_keeps_no_ring_and_hours_survive_a_dump() {
+        let st = Stats::new(false, &[]);
+        st.record(1_796_400_000, None, 1, b"a.example", Res::Blocked);
+        assert_eq!(st.page("all", 0, "", &nohost).unwrap(), "more 0\n");
+        let d = st.dump_hours();
+        let st2 = Stats::new(false, &[]);
+        st2.load_hours(&d, 1_796_400_100);
+        assert!(st2.summary(1_796_400_100, &nohost).starts_with(&format!("hour {} 1 1 0 0\n", 1_796_400_000u64 / 3600 * 3600)));
+        let st3 = Stats::new(false, &[]);
+        st3.load_hours(&d, 1_796_400_100 + 30 * 3600);
+        assert_eq!(st3.summary(1_796_400_100 + 30 * 3600, &nohost), "");
+    }
+}

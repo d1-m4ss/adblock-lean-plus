@@ -57,6 +57,15 @@ pub fn write(path: &str, flags: u32, keys: &[u64]) -> std::io::Result<()> {
     out.extend_from_slice(&body);
     let tmp = format!("{}.tmp", path);
     std::fs::write(&tmp, &out)?;
+    // the last good index stays as `.prev` (a hard link: no copy, and it survives the rename below)
+    if std::path::Path::new(path).exists() && read(path).is_ok() {
+        let prev = format!("{}.prev", path);
+        let ptmp = format!("{}.prev.tmp", path);
+        let _ = std::fs::remove_file(&ptmp);
+        if std::fs::hard_link(path, &ptmp).or_else(|_| std::fs::copy(path, &ptmp).map(|_| ())).is_ok() {
+            let _ = std::fs::rename(&ptmp, &prev);
+        }
+    }
     std::fs::rename(&tmp, path)
 }
 

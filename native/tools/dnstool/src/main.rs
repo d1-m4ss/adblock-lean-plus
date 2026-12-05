@@ -1,6 +1,7 @@
 // Stage-0 probe tool (std only): echo = UDP DNS stub that logs EDNS options; fwd = minimal UDP forwarder;
 // bench = sequential query latency client.  dnstool echo <bind> | fwd <bind> <upstream> | bench <target> <n>
-use std::net::UdpSocket;
+use std::io::{Read, Write};
+use std::net::{TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 fn skip_name(b: &[u8], mut i: usize) -> Option<usize> {
@@ -102,6 +103,33 @@ fn main() {
             let p = |x: f64| lat[((lat.len() as f64 - 1.0) * x) as usize];
             println!("n={} fails={} p50={}us p90={}us p99={}us mean={}us", n, fails, p(0.5), p(0.9), p(0.99), lat.iter().sum::<u64>() / lat.len() as u64);
         }
+        Some("trickle") => {
+            // dnstool trickle <tcp target> <interval_ms>: one byte per interval until the server closes; prints "closed after N ms"
+            let iv: u64 = a[3].parse().unwrap();
+            let mut c = TcpStream::connect(&a[2]).unwrap();
+            c.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            let t = Instant::now();
+            let mut b = [0u8; 16];
+            loop {
+                if c.write_all(&[0]).is_err() {
+                    break;
+                }
+                let until = Instant::now() + Duration::from_millis(iv);
+                let mut closed = false;
+                while Instant::now() < until {
+                    match c.read(&mut b) {
+                        Ok(0) => { closed = true; break; }
+                        Ok(_) => {}
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                        Err(_) => { closed = true; break; }
+                    }
+                }
+                if closed || t.elapsed() > Duration::from_secs(90) {
+                    break;
+                }
+            }
+            println!("closed after {} ms", t.elapsed().as_millis());
+        }
         Some("ask") => {
             // dnstool ask <target> <name> [timeout_ms]: prints "rcode=N ms=M" or "timeout ms=M"
             let to: u64 = a.get(4).and_then(|x| x.parse().ok()).unwrap_or(3000);
@@ -114,6 +142,11 @@ fn main() {
                 q.extend_from_slice(l.as_bytes());
             }
             q.extend_from_slice(&[0, 0, 1, 0, 1]);
+            if a.get(5).map(|x| x.as_str()) == Some("ecs") {
+                // EDNS Client Subnet 127.0.0.1/32, as dnsmasq's add-subnet would send
+                q[11] = 1;
+                q.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, 0, 0, 0, 12, 0, 8, 0, 8, 0, 1, 32, 0, 127, 0, 0, 1]);
+            }
             let t = Instant::now();
             s.send(&q).unwrap();
             let mut r = [0u8; 4096];

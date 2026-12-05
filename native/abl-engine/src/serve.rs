@@ -3,6 +3,7 @@
 //! index hot reload by file change. The blocklist is checked before the cache, so a new index applies at once.
 use crate::dns::{self, Query};
 use crate::index;
+use crate::stats::{Res, Stats};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -10,6 +11,7 @@ use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+#[derive(Default)]
 pub struct Config {
     pub listen: String,
     pub index: String,
@@ -17,6 +19,11 @@ pub struct Config {
     pub cache_size: usize,
     pub test_domain: Option<String>,
     pub workers: usize,
+    pub stats: Option<String>, // None: off, "counts" or "log"
+    pub control: Option<String>, // unix socket for `abl-engine stats`
+    pub state: String, // hourly counters survive a SIGTERM here
+    pub leases: String, // dnsmasq leases file: client names
+    pub marker: String, // "opening an index" marker (tmpfs); empty: none
 }
 
 pub struct Idx {
@@ -99,6 +106,8 @@ pub struct State {
     cache: Mutex<Cache>,
     pub ctr: Counters,
     tcp_conns: AtomicUsize,
+    stats: Option<Stats>,
+    seen: Mutex<Option<(SystemTime, u64)>>, // (mtime, size) of the index file that was last looked at
     pending: Mutex<HashMap<u16, Pending>>,
     next_id: AtomicU16,
     up_sock: UdpSocket, // one socket for all UDP upstream traffic; replies are matched by our own id
@@ -108,19 +117,74 @@ pub struct State {
 struct Pending {
     client: SocketAddr,
     sock: Arc<UdpSocket>,
-    pkt: Vec<u8>, // the client's packet (id and question case go back into the answer)
+    pkt: Vec<u8>, // header + question of the client's packet (id and question case go back into the answer)
     q: Query,
     uq: Vec<u8>, // upstream query, id already ours
     cur: usize,
-    tried: Vec<usize>,
+    tried: Vec<usize>, // an answer from any of them is accepted
+    timed_out: Vec<usize>, // penalised only if another upstream answers; a slow name is nobody's fault
+    attempt: u32,
+    waiting: bool, // every upstream was tried: wait for late answers until the total deadline
     sent: Instant,
     started: Instant,
     last_bad: Option<Vec<u8>>,
 }
 
-const ATTEMPT_MS: u64 = 800;
-const TOTAL_MS: u64 = 2500;
+enum Why {
+    Timeout,
+    Bad(Vec<u8>),
+    SendFail,
+}
+enum Step {
+    Nothing,
+    Send(u16, usize, Vec<u8>),
+    Done(Pending),
+}
+
+const TOTAL_MS: u64 = 4000;
 const PENDING_MAX: usize = 8192;
+/// per-attempt wait before the next upstream is tried too: 4 x its average answer time, 0.8 .. 2 s
+fn attempt_ms(ewma_us: u64) -> u64 {
+    (ewma_us / 250).clamp(800, 2000)
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The index at start (Н2): the current one, else `.prev`, else an empty one (DNS without blocking, with a warning).
+/// A marker file written before an index is opened and removed after it shows that a start died while reading it: then
+/// that file is skipped until it changes.
+fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>) {
+    let seen = mtime(&cfg.index);
+    let marker = &cfg.marker;
+    let crashed = !marker.is_empty() && std::path::Path::new(marker).exists();
+    if crashed {
+        eprintln!("abl-engine serve: the previous start did not get past opening {}: skipping it", cfg.index);
+    } else {
+        if !marker.is_empty() {
+            let _ = std::fs::write(marker, b"opening");
+        }
+        let r = load_index(&cfg.index);
+        if !marker.is_empty() {
+            let _ = std::fs::remove_file(marker);
+        }
+        match r {
+            Ok(i) => return (i, seen),
+            Err(e) => eprintln!("abl-engine serve: index {}: {}", cfg.index, e),
+        }
+    }
+    match load_index(&format!("{}.prev", cfg.index)) {
+        Ok(i) => {
+            eprintln!("abl-engine serve: using {}.prev", cfg.index);
+            (i, seen)
+        }
+        Err(e) => {
+            eprintln!("abl-engine serve: WARNING no usable index ({}.prev: {}): starting with an EMPTY index, nothing is blocked until a valid one appears", cfg.index, e);
+            (Idx { flags: 0, keys: vec![] }, seen)
+        }
+    }
+}
 
 fn load_index(path: &str) -> Result<Idx, String> {
     let (flags, keys) = index::read(path)?;
@@ -138,32 +202,25 @@ fn client_limit(q: &Query) -> usize {
 
 impl State {
     pub fn new(cfg: Config) -> Result<Arc<State>, String> {
-        // start from the current index, else from the previous one, else not ready (and keep looking)
-        let idx = match load_index(&cfg.index) {
-            Ok(i) => Some(Arc::new(i)),
-            Err(e) => {
-                eprintln!("abl-engine serve: index {}: {}", cfg.index, e);
-                match load_index(&format!("{}.prev", cfg.index)) {
-                    Ok(i) => {
-                        eprintln!("abl-engine serve: using {}.prev", cfg.index);
-                        Some(Arc::new(i))
-                    }
-                    Err(e2) => {
-                        eprintln!("abl-engine serve: {}.prev: {}; NOT READY (answering SERVFAIL until an index appears)", cfg.index, e2);
-                        None
-                    }
-                }
-            }
-        };
+        let (idx, seen) = open_index(&cfg);
         let ups = cfg.upstreams.iter().map(|a| Upstream { addr: *a, ewma_us: AtomicU64::new(1000) }).collect();
         let cap = cfg.cache_size;
+        let stats = cfg.stats.as_ref().map(|m| {
+            let st = Stats::new(m == "log", &cfg.upstreams.iter().map(|a| a.to_string().replace(':', "#")).collect::<Vec<_>>());
+            if let Ok(t) = std::fs::read_to_string(&cfg.state) {
+                st.load_hours(&t, now_secs());
+            }
+            st
+        });
         Ok(Arc::new(State {
             cfg,
-            idx: RwLock::new(idx),
+            idx: RwLock::new(Some(Arc::new(idx))),
+            seen: Mutex::new(seen),
             ups,
             cache: Mutex::new(Cache { map: HashMap::new(), order: VecDeque::new(), cap, bytes: 0 }),
             ctr: Counters::default(),
             tcp_conns: AtomicUsize::new(0),
+            stats,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU16::new(std::process::id() as u16),
             up_sock: UdpSocket::bind("127.0.0.1:0").or_else(|_| UdpSocket::bind("0.0.0.0:0")).map_err(|e| e.to_string())?,
@@ -182,6 +239,15 @@ impl State {
         let old = u.ewma_us.load(Relaxed);
         let new = if ok { (old * 7 + us) / 8 } else { (old + 2_000_000).min(10_000_000) };
         u.ewma_us.store(new, Relaxed);
+        if let Some(st) = &self.stats {
+            st.upstream(i, if ok { Some(us / 1000) } else { None }, now_secs());
+        }
+    }
+
+    fn rec(&self, q: &Query, res: Res) {
+        if let Some(st) = &self.stats {
+            st.record(now_secs(), q.client, q.qtype, &q.qname, res);
+        }
     }
 
     fn cache_get(&self, q: &Query, pkt: &[u8], tcp: bool) -> Option<Vec<u8>> {
@@ -281,7 +347,7 @@ impl State {
         self.ctr.total.fetch_add(1, Relaxed);
         let Some(q) = dns::parse_query(pkt) else {
             self.ctr.malformed.fetch_add(1, Relaxed);
-            return Err(None);
+            return Err(dns::formerr(pkt));
         };
         let Some(idx) = self.idx.read().ok().and_then(|g| g.clone()) else {
             self.ctr.not_ready.fetch_add(1, Relaxed);
@@ -294,10 +360,12 @@ impl State {
         }
         if idx.verdict(&q.qname) == Verdict::Block {
             self.ctr.blocked.fetch_add(1, Relaxed);
+            self.rec(&q, Res::Blocked);
             return Err(Some(dns::nxdomain(pkt, &q)));
         }
         if let Some(r) = self.cache_get(&q, pkt, tcp) {
             self.ctr.cached.fetch_add(1, Relaxed);
+            self.rec(&q, Res::Cached);
             return Err(Some(r));
         }
         let uq = dns::upstream_query(pkt, &q);
@@ -309,6 +377,7 @@ impl State {
         match resp {
             Some(mut r) => {
                 self.ctr.forwarded.fetch_add(1, Relaxed);
+                self.rec(q, Res::Forwarded);
                 if !tcp {
                     self.cache_put(q, &r);
                 }
@@ -345,17 +414,14 @@ impl State {
             }
             Err(None) => {}
             Ok((q, mut uq)) => {
-                let mut id;
-                let mut map = match self.pending.lock() {
-                    Ok(m) => m,
-                    Err(_) => return,
-                };
+                let Ok(mut map) = self.pending.lock() else { return };
                 if map.len() >= PENDING_MAX {
                     drop(map);
                     self.ctr.failed.fetch_add(1, Relaxed);
                     let _ = sock.send_to(&dns::servfail(pkt, &q), from);
                     return;
                 }
+                let mut id;
                 loop {
                     id = self.next_id.fetch_add(1, Relaxed);
                     if !map.contains_key(&id) {
@@ -363,49 +429,69 @@ impl State {
                     }
                 }
                 uq[..2].copy_from_slice(&id.to_be_bytes());
-                let order = self.order();
-                let cur = order[0];
-                map.insert(id, Pending { client: from, sock: sock.clone(), pkt: pkt.to_vec(), q, uq: uq.clone(), cur, tried: vec![cur], sent: Instant::now(), started: Instant::now(), last_bad: None });
+                let cur = self.order()[0];
+                let now = Instant::now();
+                map.insert(id, Pending { client: from, sock: sock.clone(), pkt: pkt[..q.qend].to_vec(), q, uq: uq.clone(), cur, tried: vec![cur], timed_out: vec![], attempt: 0, waiting: false, sent: now, started: now, last_bad: None });
                 drop(map);
-                if self.up_sock.send_to(&uq, self.ups[cur].addr).is_err() {
-                    self.advance(id, None); // counts as a failure of this attempt, tries the next upstream
-                }
+                self.act(Step::Send(id, cur, uq));
             }
         }
     }
 
-    /// The current attempt of `id` failed (timeout, send error, SERVFAIL): next upstream or give up.
-    fn advance(&self, id: u16, bad: Option<Vec<u8>>) {
-        let next = {
-            let Ok(mut map) = self.pending.lock() else { return };
-            let Some(mut p) = map.remove(&id) else { return };
-            self.note(p.cur, false, 0);
-            if bad.is_some() {
-                p.last_bad = bad;
-            }
-            let alive = p.started.elapsed() < Duration::from_millis(TOTAL_MS);
-            let cand = if alive { self.order().into_iter().find(|i| !p.tried.contains(i)) } else { None };
-            match cand {
-                Some(c) => {
-                    p.cur = c;
-                    p.tried.push(c);
-                    p.sent = Instant::now();
-                    let uq = p.uq.clone();
-                    map.insert(id, p);
-                    Ok((c, uq))
-                }
-                None => Err(p),
-            }
-        };
-        match next {
-            Ok((c, uq)) => {
-                if self.up_sock.send_to(&uq, self.ups[c].addr).is_err() {
-                    self.advance(id, None);
+    /// Decide, under the lock, what happens to `id` after a failed attempt. `attempt`: the attempt the caller saw.
+    fn step(&self, map: &mut HashMap<u16, Pending>, id: u16, attempt: Option<u32>, why: Why) -> Step {
+        let Some(p) = map.get_mut(&id) else { return Step::Nothing };
+        if attempt.map_or(false, |a| a != p.attempt) {
+            return Step::Nothing; // the entry moved on since the caller looked
+        }
+        match why {
+            Why::Timeout => {
+                if !p.waiting && !p.timed_out.contains(&p.cur) {
+                    p.timed_out.push(p.cur);
                 }
             }
-            Err(p) => {
-                let r = self.finish(&p.pkt, &p.q, p.last_bad, false);
-                let _ = p.sock.send_to(&r, p.client);
+            Why::Bad(b) => {
+                self.note(p.cur, false, 0);
+                p.last_bad = Some(b);
+            }
+            Why::SendFail => self.note(p.cur, false, 0),
+        }
+        let alive = p.started.elapsed() < Duration::from_millis(TOTAL_MS);
+        let cand = if alive && !p.waiting { self.order().into_iter().find(|i| !p.tried.contains(i)) } else { None };
+        match cand {
+            Some(c) => {
+                p.cur = c;
+                p.tried.push(c);
+                p.attempt += 1;
+                p.sent = Instant::now();
+                Step::Send(id, c, p.uq.clone())
+            }
+            None if alive => {
+                p.waiting = true; // late answers of the upstreams already asked still count
+                p.attempt += 1;
+                Step::Nothing
+            }
+            None => Step::Done(map.remove(&id).unwrap()),
+        }
+    }
+
+    fn act(&self, mut st: Step) {
+        loop {
+            match st {
+                Step::Nothing => return,
+                Step::Send(id, c, uq) => {
+                    if self.up_sock.send_to(&uq, self.ups[c].addr).is_ok() {
+                        return;
+                    }
+                    let Ok(mut map) = self.pending.lock() else { return };
+                    st = self.step(&mut map, id, None, Why::SendFail);
+                }
+                Step::Done(p) => {
+                    // nobody answered in time: no penalty (a slow name, or all are down: SERVFAIL is the answer)
+                    let r = self.finish(&p.pkt, &p.q, p.last_bad, false);
+                    let _ = p.sock.send_to(&r, p.client);
+                    return;
+                }
             }
         }
     }
@@ -415,38 +501,81 @@ impl State {
         if buf.len() < 12 || buf[2] & 0x80 == 0 {
             return;
         }
+        let Some(j) = self.ups.iter().position(|u| u.addr == from) else { return };
         let id = u16::from_be_bytes([buf[0], buf[1]]);
-        let done = {
+        let step_or_done = {
             let Ok(mut map) = self.pending.lock() else { return };
-            let ok = match map.get(&id) {
-                Some(p) => from == self.ups[p.cur].addr && dns::same_question(buf, &p.uq, p.q.qend),
-                None => false,
-            };
-            if !ok {
-                return; // late, foreign or mismatching
+            match map.get(&id) {
+                Some(p) if p.tried.contains(&j) && dns::same_question(buf, &p.uq, p.q.qend) => {}
+                _ => return, // late, foreign or mismatching
             }
-            map.remove(&id).unwrap()
+            if Self::bad_rcode(buf) {
+                if map.get(&id).map_or(true, |p| p.cur != j) {
+                    return; // a SERVFAIL of an upstream that was already given up on
+                }
+                let a = map.get(&id).map(|p| p.attempt);
+                Err(self.step(&mut map, id, a, Why::Bad(buf.to_vec())))
+            } else {
+                Ok(map.remove(&id).unwrap())
+            }
         };
-        if Self::bad_rcode(buf) {
-            if let Ok(mut map) = self.pending.lock() {
-                map.insert(id, done);
+        match step_or_done {
+            Err(st) => self.act(st),
+            Ok(done) => {
+                let took = if done.cur == j { done.sent.elapsed() } else { done.started.elapsed() };
+                self.note(j, true, took.as_micros() as u64);
+                for &y in done.timed_out.iter().filter(|&&y| y != j) {
+                    self.note(y, false, 0);
+                }
+                let r = self.finish(&done.pkt, &done.q, Some(buf.to_vec()), false);
+                let _ = done.sock.send_to(&r, done.client);
             }
-            self.advance(id, Some(buf.to_vec()));
-            return;
         }
-        self.note(done.cur, true, done.sent.elapsed().as_micros() as u64);
-        let r = self.finish(&done.pkt, &done.q, Some(buf.to_vec()), false);
-        let _ = done.sock.send_to(&r, done.client);
     }
 
-    /// Timer thread: attempts that got no answer in time move on.
+    /// Timer thread: attempts that got no answer in time move on, the total deadline ends a query.
     fn sweep(&self) {
-        let due: Vec<u16> = match self.pending.lock() {
-            Ok(m) => m.iter().filter(|(_, p)| p.sent.elapsed() > Duration::from_millis(ATTEMPT_MS)).map(|(k, _)| *k).collect(),
+        let due: Vec<(u16, u32)> = match self.pending.lock() {
+            Ok(m) => m
+                .iter()
+                .filter(|(_, p)| {
+                    if p.waiting {
+                        p.started.elapsed() > Duration::from_millis(TOTAL_MS)
+                    } else {
+                        p.sent.elapsed() > Duration::from_millis(attempt_ms(self.ups[p.cur].ewma_us.load(Relaxed)))
+                    }
+                })
+                .map(|(k, p)| (*k, p.attempt))
+                .collect(),
             Err(_) => return,
         };
-        for id in due {
-            self.advance(id, None);
+        for (id, a) in due {
+            let st = match self.pending.lock() {
+                Ok(mut map) => self.step(&mut map, id, Some(a), Why::Timeout),
+                Err(_) => return,
+            };
+            self.act(st);
+        }
+    }
+
+    /// A penalised upstream is asked a harmless question now and then; an answer clears the penalty.
+    fn probe(&self) {
+        for i in 0..self.ups.len() {
+            if self.ups[i].ewma_us.load(Relaxed) <= 200_000 {
+                continue;
+            }
+            let Ok(s) = UdpSocket::bind("127.0.0.1:0") else { continue };
+            let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+            let q = [0xab, 0xcd, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1]; // . NS IN
+            let t = Instant::now();
+            let mut b = [0u8; 2048];
+            if s.send_to(&q, self.ups[i].addr).is_ok() {
+                if let Ok((n, from)) = s.recv_from(&mut b) {
+                    if from == self.ups[i].addr && n >= 12 && b[..2] == q[..2] && b[2] & 0x80 != 0 && !Self::bad_rcode(&b[..n]) {
+                        self.ups[i].ewma_us.store((t.elapsed().as_micros() as u64).max(1000), Relaxed);
+                    }
+                }
+            }
         }
     }
 }
@@ -468,29 +597,27 @@ pub fn run(cfg: Config) -> Result<(), String> {
     {
         let st = st.clone();
         std::thread::spawn(move || {
-            let mut last = if st.idx.read().unwrap().is_some() { mtime(&st.cfg.index) } else { None };
+            let mut last = *st.seen.lock().unwrap();
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let now = mtime(&st.cfg.index);
                 if now.is_some() && now != last {
-                    match load_index(&st.cfg.index) {
+                    let m = &st.cfg.marker;
+                    if !m.is_empty() {
+                        let _ = std::fs::write(m, b"opening");
+                    }
+                    let r = load_index(&st.cfg.index);
+                    if !m.is_empty() {
+                        let _ = std::fs::remove_file(m);
+                    }
+                    match r {
                         Ok(i) => {
                             eprintln!("abl-engine serve: index reloaded, {} keys", i.keys.len());
                             *st.idx.write().unwrap() = Some(Arc::new(i));
-                            last = now;
                         }
-                        Err(e) => {
-                            eprintln!("abl-engine serve: new index rejected ({}), keeping the old one", e);
-                            last = now; // report once per file version
-                        }
+                        Err(e) => eprintln!("abl-engine serve: new index rejected ({}), keeping the old one", e),
                     }
-                }
-                for u in &st.ups {
-                    // a penalised upstream drifts back so that it gets retried
-                    let v = u.ewma_us.load(Relaxed);
-                    if v > 1_000 {
-                        u.ewma_us.store(v - v / 8, Relaxed);
-                    }
+                    last = now; // once per file version
                 }
             }
         });
@@ -516,6 +643,8 @@ pub fn run(cfg: Config) -> Result<(), String> {
     }
     let usock = Arc::new(usock);
     start_upstream_threads(&st)?;
+    start_control(&st)?;
+    start_term_watch(&st)?;
     let mut hs = Vec::new();
     for _ in 0..workers {
         let st = st.clone();
@@ -538,10 +667,12 @@ fn start_upstream_threads(st: &Arc<State>) -> Result<(), String> {
     {
         let st = st.clone();
         std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            let mut buf = [0u8; 4096];
+            let mut buf = vec![0u8; 8192];
             loop {
                 if let Ok((n, from)) = st.up_sock.recv_from(&mut buf) {
-                    st.on_upstream(&buf[..n], from);
+                    if n < buf.len() {
+                        st.on_upstream(&buf[..n], from); // a datagram that fills the buffer may be cut: dropped
+                    }
                 }
             }
         }).map_err(|e| e.to_string())?;
@@ -553,25 +684,137 @@ fn start_upstream_threads(st: &Arc<State>) -> Result<(), String> {
             st.sweep();
         }).map_err(|e| e.to_string())?;
     }
+    {
+        let st = st.clone();
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            st.probe();
+        }).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+
+fn leases(path: &str) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    if let Ok(t) = std::fs::read_to_string(path) {
+        for l in t.lines() {
+            let f: Vec<&str> = l.split(' ').collect();
+            if f.len() >= 4 && f[3] != "*" {
+                m.insert(f[2].to_string(), f[3].to_string());
+            }
+        }
+    }
+    m
+}
+
+/// one line in, the text of `abl-stats.sh summary|page` out
+fn control_reply(st: &State, line: &str) -> String {
+    let Some(stats) = &st.stats else { return "ERROR: statistics are off\n".into() };
+    let hosts = leases(&st.cfg.leases);
+    let host = |a: &str| hosts.get(a).cloned();
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.as_slice() {
+        ["summary"] => stats.summary(now_secs(), &host),
+        ["page", f, n] | ["page", f, n, _] => match n.parse::<usize>() {
+            Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
+            Err(_) => "ERROR: page: a number\n".into(),
+        },
+        ["status"] => format!("mode={}\ntotal={}\nblocked={}\ncached={}\nforwarded={}\nfailed={}\n", st.cfg.stats.as_deref().unwrap_or("off"), st.ctr.total.load(Relaxed), st.ctr.blocked.load(Relaxed), st.ctr.cached.load(Relaxed), st.ctr.forwarded.load(Relaxed), st.ctr.failed.load(Relaxed)),
+        _ => "ERROR: summary | page all|blocked|allowed <n> [search] | status\n".into(),
+    }
+}
+
+fn start_control(st: &Arc<State>) -> Result<(), String> {
+    use std::os::unix::net::UnixListener;
+    let Some(path) = st.cfg.control.clone() else { return Ok(()) };
+    let _ = std::fs::remove_file(&path);
+    let l = UnixListener::bind(&path).map_err(|e| format!("control socket {}: {}", path, e))?;
+    let st = st.clone();
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        for c in l.incoming().flatten() {
+            let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
+            let mut line = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&c).take(256), &mut line);
+            let _ = (&c).write_all(control_reply(&st, line.trim()).as_bytes());
+        }
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+static TERM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+}
+extern "C" fn on_term(_: i32) {
+    TERM.store(true, Relaxed);
+}
+
+/// SIGTERM / SIGINT: write the hourly counters to the state file and exit
+fn start_term_watch(st: &Arc<State>) -> Result<(), String> {
+    unsafe {
+        signal(15, on_term);
+        signal(2, on_term);
+    }
+    let st = st.clone();
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(200));
+        if TERM.load(Relaxed) {
+            if let (Some(s), false) = (&st.stats, st.cfg.state.is_empty()) {
+                let tmp = format!("{}.tmp", st.cfg.state);
+                if std::fs::write(&tmp, s.dump_hours()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &st.cfg.state);
+                }
+            }
+            std::process::exit(0);
+        }
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `abl-engine stats <socket> <command...>`: asks a running serve and prints the answer
+pub fn stats_client(sock: &str, cmd: &str) -> Result<String, String> {
+    use std::os::unix::net::UnixStream;
+    let mut c = UnixStream::connect(sock).map_err(|e| format!("{}: {}", sock, e))?;
+    c.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    c.write_all(format!("{}\n", cmd).as_bytes()).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    c.read_to_string(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// read exactly buf.len() bytes, but never later than `deadline` (a trickle of single bytes does not extend it)
+fn read_by(c: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> std::io::Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        c.set_read_timeout(Some(left.min(Duration::from_secs(10))))?;
+        match c.read(&mut buf[got..]) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
     Ok(())
 }
 
 fn tcp_conn(st: &State, mut c: TcpStream) -> std::io::Result<()> {
-    // a connection lives at most 30 s in total (slow-loris), and each read waits at most 10 s
-    c.set_read_timeout(Some(Duration::from_secs(10)))?;
+    // a connection lives at most 30 s in total (slow-loris), counted over every read
     c.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let born = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if born.elapsed() > Duration::from_secs(30) {
-            return Ok(());
-        }
         let mut l = [0u8; 2];
-        if c.read_exact(&mut l).is_err() {
+        if read_by(&mut c, &mut l, deadline).is_err() {
             return Ok(());
         }
         let n = u16::from_be_bytes(l) as usize;
         let mut b = vec![0u8; n];
-        c.read_exact(&mut b)?;
+        read_by(&mut c, &mut b, deadline)?;
         if let Some(r) = st.handle(&b, true) {
             let mut m = (r.len() as u16).to_be_bytes().to_vec();
             m.extend_from_slice(&r);
@@ -653,7 +896,7 @@ mod tests {
             k.sort();
             index::write(&path, 0, &k).unwrap();
         }
-        State::new(Config { listen: String::new(), index: path, upstreams: vec!["127.0.0.1:9".parse().unwrap()], cache_size: 16, test_domain: None, workers: 1 }).unwrap()
+        State::new(Config { listen: String::new(), index: path, upstreams: vec!["127.0.0.1:9".parse().unwrap()], cache_size: 16, test_domain: None, workers: 1, ..Default::default() }).unwrap()
     }
     #[test]
     fn cache_returns_the_clients_question_case() {
@@ -703,9 +946,7 @@ mod tests {
     #[test]
     fn not_ready_answers_servfail_then_blocks_after_index() {
         let st = state(None);
-        let q = query("a.example.org", false);
-        let r = st.handle(&q, false).unwrap();
-        assert_eq!(r[3] & 0xf, 2);
+        assert!(st.idx.read().unwrap().as_ref().unwrap().keys.is_empty(), "no index at all: an empty one, nothing blocked");
         let st = state(Some(&[("blocked.example", false)]));
         let r = st.handle(&query("www.blocked.example", false), false).unwrap();
         assert_eq!(r[3] & 0xf, 3);
@@ -716,7 +957,7 @@ mod tests {
         let path = st.cfg.index.clone();
         std::fs::rename(&path, format!("{}.prev", path)).unwrap();
         std::fs::write(&path, b"garbage").unwrap();
-        let st2 = State::new(Config { listen: String::new(), index: path, upstreams: vec!["127.0.0.1:9".parse().unwrap()], cache_size: 0, test_domain: None, workers: 1 }).unwrap();
+        let st2 = State::new(Config { listen: String::new(), index: path, upstreams: vec!["127.0.0.1:9".parse().unwrap()], cache_size: 0, test_domain: None, workers: 1, ..Default::default() }).unwrap();
         let r = st2.handle(&query("x.old.example", false), false).unwrap();
         assert_eq!(r[3] & 0xf, 3);
     }
@@ -741,7 +982,7 @@ mod tests {
     }
     fn client() -> (Arc<UdpSocket>, SocketAddr) {
         let c = UdpSocket::bind("127.0.0.1:0").unwrap();
-        c.set_read_timeout(Some(Duration::from_millis(4000))).unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(8000))).unwrap();
         let a = c.local_addr().unwrap();
         (Arc::new(c), a)
     }
@@ -750,7 +991,7 @@ mod tests {
         let mut k: Vec<u64> = blocked.iter().map(|n| index::key(n.as_bytes())).collect();
         k.sort();
         index::write(&path, 0, &k).unwrap();
-        let st = State::new(Config { listen: String::new(), index: path, upstreams: ups, cache_size: 0, test_domain: None, workers: 1 }).unwrap();
+        let st = State::new(Config { listen: String::new(), index: path, upstreams: ups, cache_size: 0, test_domain: None, workers: 1, ..Default::default() }).unwrap();
         start_upstream_threads(&st).unwrap();
         st
     }
@@ -798,5 +1039,134 @@ mod tests {
         let mut b = [0u8; 512];
         c.recv_from(&mut b).unwrap();
         assert_eq!(b[3] & 0xf, 2);
+    }
+
+    #[test]
+    fn stats_are_recorded_and_served_over_the_control_text() {
+        let path = format!("{}/abl-serve-stats-{}", std::env::temp_dir().display(), std::process::id());
+        let mut k = vec![index::key(b"blocked.example")];
+        k.sort();
+        index::write(&path, 0, &k).unwrap();
+        let leases = format!("{}.leases", path);
+        std::fs::write(&leases, "1796400000 aa:bb:cc:dd:ee:01 10.0.0.5 laptop *\n").unwrap();
+        let st = State::new(Config { index: path, upstreams: vec!["127.0.0.1:9".parse().unwrap()], stats: Some("log".into()), leases, workers: 1, ..Default::default() }).unwrap();
+        let mut q = query("www.blocked.example", true);
+        let l = q.len();
+        q.truncate(l - 2);
+        let opt = [0u8, 8, 0, 8, 0, 1, 32, 0, 10, 0, 0, 5];
+        q.extend_from_slice(&(opt.len() as u16).to_be_bytes());
+        q.extend_from_slice(&opt);
+        assert_eq!(st.handle(&q, false).unwrap()[3] & 0xf, 3);
+        let s = control_reply(&st, "summary");
+        assert!(s.contains(" 1 1 0 0\n") && s.contains("top_blocked 1 www.blocked.example") && s.contains("top_client 1 10.0.0.5 laptop"), "{}", s);
+        let p = control_reply(&st, "page blocked 0");
+        assert!(p.contains("\t10.0.0.5\tlaptop\tA\tb\twww.blocked.example\n") && p.ends_with("more 0\n"), "{}", p);
+        assert!(control_reply(&st, "page all x").starts_with("ERROR"));
+        assert!(control_reply(&st, "status").contains("blocked=1"));
+    }
+
+    fn slow_upstream(delay_ms: u64) -> SocketAddr {
+        let s = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+        let addr = s.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            while let Ok((n, from)) = s.recv_from(&mut b) {
+                let q = b[..n].to_vec();
+                let s2 = s.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    if let Some(p) = dns::parse_query(&q) {
+                        let _ = s2.send_to(&response(&q, p.qend, 1, 60, 0), from);
+                    }
+                });
+            }
+        });
+        addr
+    }
+    #[test]
+    fn a_slow_name_is_answered_not_servfailed_and_nobody_is_penalised() {
+        let st = state_with(vec![slow_upstream(1200)], &[]);
+        let (srv, _) = client();
+        let (c, _) = client();
+        let t = Instant::now();
+        st.handle_udp(&query("slow.example.org", false), c.local_addr().unwrap(), &srv);
+        let mut b = [0u8; 512];
+        c.recv_from(&mut b).unwrap();
+        assert_eq!(b[3] & 0xf, 0, "answer, not SERVFAIL");
+        assert!(t.elapsed() > Duration::from_millis(1000));
+        assert!(st.ups[0].ewma_us.load(Relaxed) < 500_000, "only the measured slowness, no penalty");
+    }
+    #[test]
+    fn a_late_answer_of_the_first_upstream_is_accepted_and_the_silent_ones_stay_unpunished() {
+        let st = state_with(vec![slow_upstream(2500), fake_upstream(true), fake_upstream(true)], &[]);
+        st.ups[1].ewma_us.store(2_000, Relaxed);
+        st.ups[2].ewma_us.store(3_000, Relaxed);
+        st.ups[0].ewma_us.store(1_000, Relaxed);
+        let (srv, _) = client();
+        let (c, _) = client();
+        st.handle_udp(&query("late.example.org", false), c.local_addr().unwrap(), &srv);
+        let mut b = [0u8; 512];
+        c.recv_from(&mut b).unwrap();
+        assert_eq!(b[3] & 0xf, 0);
+        // the two silent ones timed out while another upstream answered: they are penalised, the answering one is not
+        assert!(st.ups[1].ewma_us.load(Relaxed) > 1_000_000 && st.ups[2].ewma_us.load(Relaxed) > 1_000_000);
+        assert!(st.ups[0].ewma_us.load(Relaxed) < 1_000_000);
+    }
+    #[test]
+    fn a_label_with_a_dot_is_refused_with_formerr() {
+        let mut p = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        p.push(15);
+        p.extend_from_slice(b"www.example.org");
+        p.extend_from_slice(&[0, 0, 1, 0, 1]);
+        assert!(dns::parse_query(&p).is_none());
+        let st = state(Some(&[]));
+        let r = st.handle(&p, false).unwrap();
+        assert_eq!((r[3] & 0xf, r[2] & 0x80), (1, 0x80));
+    }
+    #[test]
+    fn tcp_deadline_is_total_not_per_read() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let t = Instant::now();
+            let mut b = [0u8; 100];
+            let r = read_by(&mut c, &mut b, Instant::now() + Duration::from_millis(600));
+            (r.is_err(), t.elapsed())
+        });
+        let mut s = TcpStream::connect(addr).unwrap();
+        for _ in 0..10 {
+            let _ = s.write_all(&[1]);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let (err, el) = h.join().unwrap();
+        assert!(err && el < Duration::from_millis(1100), "{:?}", el);
+    }
+    #[test]
+    fn opening_marker_skips_the_suspect_index_and_write_keeps_prev() {
+        let dir = format!("{}/abl-marker-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let idx = format!("{}/i", dir);
+        let mut a = vec![index::key(b"old.example")];
+        a.sort();
+        index::write(&idx, 0, &a).unwrap();
+        let mut b = vec![index::key(b"new.example")];
+        b.sort();
+        index::write(&idx, 0, &b).unwrap(); // the first one becomes .prev
+        let marker = format!("{}/m", dir);
+        std::fs::write(&marker, b"opening").unwrap();
+        let cfg = Config { index: idx.clone(), marker: marker.clone(), ..Default::default() };
+        let (i, _) = open_index(&cfg);
+        assert_eq!(i.verdict(b"old.example"), Verdict::Block, ".prev used after a start that did not get past opening");
+        assert_eq!(i.verdict(b"new.example"), Verdict::Unlisted);
+        std::fs::remove_file(&marker).unwrap();
+        let (i, _) = open_index(&cfg);
+        assert_eq!(i.verdict(b"new.example"), Verdict::Block);
+        assert!(!std::path::Path::new(&marker).exists(), "removed after a good open");
+        std::fs::write(&idx, b"junk").unwrap();
+        std::fs::remove_file(format!("{}.prev", idx)).unwrap();
+        let (i, _) = open_index(&cfg);
+        assert!(i.keys.is_empty(), "no usable index: empty, nothing blocked");
     }
 }
