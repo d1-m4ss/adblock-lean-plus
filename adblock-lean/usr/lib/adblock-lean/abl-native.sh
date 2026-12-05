@@ -7,6 +7,7 @@ ABL_ENGINE_BIN="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
 ABL_ENGINE_PORT=5359
 ABL_ENGINE_RUN="${ABL_ENGINE_RUN:-/var/run/abl-engine}"
 ABL_ENGINE_SOCK="${ABL_ENGINE_RUN}/ctl.sock"
+ABL_ENGINE_IDXDIR="${ABL_ENGINE_IDXDIR:-/var/run/abl-engine-idx}" # index files when there is no persistent dir (root only)
 ABL_ENGINE_INDEX_PTR="${ABL_ENGINE_INDEX_PTR:-/etc/adblock-lean/native-index}" # one line: path of the live index (read by the init script)
 ABL_ENGINE_UPSTREAMS="${ABL_ENGINE_UPSTREAMS:-/etc/adblock-lean/upstreams.conf}" # one 127.0.0.1:port per line (filter upstreams)
 ABL_ENGINE_UCI_SAVED="${ABL_ENGINE_UCI_SAVED:-/etc/adblock-lean/uci-servers.saved}" # dnsmasq 'server' list as it was before apply
@@ -20,6 +21,7 @@ native_unusable_reason()
 {
 	[ "${engine:-dnsmasq}" = native ] || { echo "engine is not 'native'"; return 1; }
 	[ -x "${ABL_ENGINE_BIN}" ] && "${ABL_ENGINE_BIN}" --version >/dev/null 2>&1 || { echo "binary '${ABL_ENGINE_BIN}' is missing or does not run"; return 1; }
+	case "$("${ABL_ENGINE_BIN}" --api 2>/dev/null)" in 2|[3-9]|[1-9][0-9]*) ;; *) echo "binary '${ABL_ENGINE_BIN}' is too old for these scripts (needs API 2): update it"; return 1 ;; esac
 	local ids="${SET_IDS}"
 	case "${ids# }" in ''|*" "*) echo "native engine supports exactly one blockset (found: '${ids}')"; return 1; esac
 	local inst
@@ -77,7 +79,9 @@ native_index_dir()
 	case "${persist_mode}" in
 		manual|managed) [ -d "${persist_dir}" ] && { printf '%s\n' "${persist_dir}"; return; }
 	esac
-	printf '%s\n' "${ABL_ENGINE_RUN}"
+	# root's own directory: the filter (another user) must not be able to plant links where root writes
+	mkdir -p "${ABL_ENGINE_IDXDIR}" && chmod 0755 "${ABL_ENGINE_IDXDIR}" || return 1
+	printf '%s\n' "${ABL_ENGINE_IDXDIR}"
 }
 
 native_index_path() { local d; d="$(native_index_dir "${1}")" && printf '%s/abl-index.%s\n' "${d%/}" "${1}"; }
@@ -114,6 +118,9 @@ native_gen_blockset()
 			tee >(wc -w > "${proc_dir}/ipv4_block_stats") |
 			${SED_CMD} 's/^/bogus-nxdomain=/' || exit 1
 		fi
+		# the filter caches and answers for the clients: dnsmasq caches nothing and tells the filter who asks (EDNS client
+		# subnet, which the filter takes for its statistics and never forwards)
+		printf '%s\n' "cache-size=0" "add-subnet=32,128"
 		# answered by dnsmasq itself: proves that the file was loaded; the filter is checked by native_health
 		printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
 	} | ${final_compr_or_cat_stdout} > "${out_f}"
@@ -137,6 +144,8 @@ native_service_ensure()
 		chmod 0644 "${idx}"
 	fi
 	native_set_ptr "${idx}" || return 1
+	# starts at boot, before dnsmasq (an earlier 'disable' took the link away)
+	[ -x "${ABL_ENGINE_INIT}" ] && "${ABL_ENGINE_INIT}" enable >/dev/null 2>&1
 	if [ -S "${ABL_ENGINE_SOCK}" ]
 	then
 		case "$("${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" status 2>/dev/null)" in
@@ -170,6 +179,7 @@ native_swap_in()
 {
 	local idx sum
 	idx="$(native_index_path "${1}")" || return 1
+	native_resume
 	[ -f "${idx}.new" ] || return 0
 	"${ABL_ENGINE_BIN}" sum "${idx}.new" >/dev/null || { reg_fail "native engine: the new index does not verify."; rm -f "${idx}.new"; return 1; }
 	# the first swap of a run keeps the index that was in service; a retry must not replace it with a bad one
@@ -234,3 +244,8 @@ native_conf_unchanged()
 	read -r old < "${ABL_RUN_DIR}/native-conf-md5.${1}" 2>/dev/null || return 1
 	[ -n "${m}" ] && [ "${old}" = "${m}" ]
 }
+
+# stop / pause: the filter forwards everything (its index stays, the next start or resume brings blocking back)
+native_applied() { [ -f "${ABL_ENGINE_UCI_SAVED}" ] && [ -S "${ABL_ENGINE_SOCK}" ] && [ -x "${ABL_ENGINE_BIN}" ]; }
+native_pause() { native_applied && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" pause >/dev/null 2>&1; }
+native_resume() { native_applied && "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" resume >/dev/null 2>&1; :; }

@@ -22,9 +22,9 @@ do
 	. "${B}/usr/lib/adblock-lean/${f}" || exit 1
 done
 LOG_CMD=true SET_IDS=01 NSLOOKUP_CMD=nslookup
-ABL_ENGINE_RUN="${T}/engine-run" ABL_ENGINE_SOCK="${T}/engine-run/ctl.sock" ABL_ENGINE_INDEX_PTR="${T}/cfg/native-index"
+ABL_ENGINE_IDXDIR="${T}/engine-idx" ABL_ENGINE_RUN="${T}/engine-run" ABL_ENGINE_SOCK="${T}/engine-run/ctl.sock" ABL_ENGINE_INDEX_PTR="${T}/cfg/native-index"
 ABL_TEST_DOM_BASE=adblocklean-test.totallybogus
-mkdir -p "${ABL_CFG_DIR}" "${ABL_TMP_DIR}" "${ABL_ENGINE_RUN}" || exit 1
+mkdir -p "${ABL_CFG_DIR}" "${ABL_TMP_DIR}" "${ABL_ENGINE_RUN}" "${ABL_ENGINE_IDXDIR}" || exit 1
 set_params 01 persist_mode=disable dmsq_instances=main
 
 n=0 fails=0
@@ -49,6 +49,8 @@ uci() {
 why() { engine="${1:-native}" native_unusable_reason 2>&1; echo "rv=${?}"; }
 check "all conditions met" "$(why)" "rv=0"
 check "engine option dnsmasq" "$(why dnsmasq | tail -n1)" "rv=1"
+printf '#!/bin/sh\ncase "$1" in --version) echo old ;; --api) echo 1 ;; esac\n' > "${T}/oldbin"; chmod +x "${T}/oldbin"
+ABL_ENGINE_BIN="${T}/oldbin"; check "binary too old (API 1)" "$(why | tail -n1)" "rv=1"
 ABL_ENGINE_BIN="${T}/nonexistent"
 check "binary missing" "$(why | tail -n1)" "rv=1"
 ABL_ENGINE_BIN="${BIN}"
@@ -80,14 +82,14 @@ printf 'allowed.test\n' > "${T}/allow"
 : > "${T}/keep"
 print_set_parts() { for i in ${1}; do cat "${T}/parts/${i}"; done; }
 gen() { # 1: whitelist_mode
-	rm -rf "${T}/proc" "${ABL_ENGINE_RUN}"/abl-index.*; mkdir -p "${T}/proc"
+	rm -rf "${T}/proc" "${ABL_ENGINE_IDXDIR}"/abl-index.*; mkdir -p "${T}/proc"
 	set_id=01 proc_dir="${T}/proc" out_f="${T}/out.conf" deduplication=1 whitelist_mode="${1}" use_allowlist=1 \
 	merged_allow_f="${T}/allow" adg_keep_f="${T}/keep" final_compr_or_cat_stdout=cat dedup_cmd_or_cat="sort -u -" \
 	block_indexes="1 2" use_ipv4_blocklist= ipv4_block_indexes= \
 		native_gen_blockset
 }
 gen 0; check "gen rv" "${?}" "0"
-IDX="${ABL_ENGINE_RUN}/abl-index.01"
+IDX="${ABL_ENGINE_IDXDIR}/abl-index.01"
 check "index written as .new" "$([ -s "${IDX}.new" ] && echo yes)" "yes"
 chk() { "${BIN}" check --index "${IDX}.new" "${1}"; }
 check "listed name blocked" "$(chk ads.test)" "blocked"
@@ -100,7 +102,8 @@ check "block_stats" "$(cat "${T}/proc/block_stats")" "5"
 check "allow_stats" "$(cat "${T}/proc/allow_stats")" "1"
 check "uniq_stats lists unique counts" "$(sort "${T}/proc/uniq_stats" | tr '\n' ' ')" "1 3 2 2 "
 check "dnsmasq file has the test domain" "$(grep -c "^address=/01-${ABL_TEST_DOM_BASE}/#\$" "${T}/out.conf")" "1"
-check "dnsmasq file has no server/cache lines" "$(grep -c '^server=\|^cache-size' "${T}/out.conf")" "0"
+check "dnsmasq file: no server line (the upstream is in uci)" "$(grep -c '^server=' "${T}/out.conf")" "0"
+check "dnsmasq file: no cache, client subnet for the filter" "$(grep -c '^cache-size=0$\|^add-subnet=32,128$' "${T}/out.conf")" "2"
 gen 1; check "whitelist gen rv" "${?}" "0"
 check "whitelist: unlisted name blocked by default" "$(chk zzz.test)" "blocked"
 
@@ -139,6 +142,16 @@ check "after restore two.test is no longer blocked" "$(nb "$(blocked two.test)")
 check "after restore one.test still blocked" "$(blocked one.test)" "blocked"
 check "no .bk left after restore" "$([ -e "${IDX}.bk" ] && echo left || echo gone)" "gone"
 
+# stop: the filter forwards everything; the next swap (or resume) brings blocking back
+ABL_ENGINE_UCI_SAVED="${T}/saved"; : > "${ABL_ENGINE_UCI_SAVED}"
+native_pause; check "pause rv" "${?}" "0"
+check "paused: one.test is not blocked" "$(nb "$(blocked one.test)")" "not-blocked"
+native_resume; check "resume: blocked again" "$(blocked one.test)" "blocked"
+native_pause; gen2 one.test; native_swap_in 01
+check "a swap ends the pause" "$(blocked one.test)" "blocked"
+rm -f "${ABL_ENGINE_UCI_SAVED}"
+native_pause; check "not applied: pause does nothing" "${?}" "1"
+
 # a retry in the same run must not lose the index that was in service: .bk is made only once
 gen2 one.test three.test; native_swap_in 01
 gen2 one.test four.test;  native_swap_in 01
@@ -152,7 +165,7 @@ check "the corrupt file is removed" "$([ -e "${IDX}.new" ] && echo left || echo 
 # health fails when the filter runs another index than the one on disk
 gen2 one.test five.test; mv "${IDX}.new" "${IDX}"
 native_health 01; check "health detects a stale filter" "${?}" "1"
-native_drop_bk 01; check "drop_bk" "$(ls "${ABL_ENGINE_RUN}" | grep -c '\.bk$')" "0"
+native_drop_bk 01; check "drop_bk" "$(ls "${ABL_ENGINE_IDXDIR}" | grep -c '\.bk$')" "0"
 
 # ---- 4. an unchanged dnsmasq file means no dnsmasq restart
 printf 'address=/x/#\n' > "${T}/inst.conf"; set_params 01 install_path="${T}/inst.conf"

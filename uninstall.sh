@@ -274,6 +274,8 @@ if [ "$blocker" = 1 ]; then
 	# It always keeps the settings here: they (and the DoH marker among them) go at the end, once all else worked.
 	if [ "$doh_ok" = 0 ]; then
 		say "  WARNING: could not remove the DoH/DoT blocking rule (firewall.abl_doh_block): the blocker is left installed"
+	elif [ "$native_ok" = 0 ]; then
+		say "  the blocker is left installed: its script is what puts the dnsmasq upstreams back (abl-native-uci.sh revert)"
 	elif [ -x "$SVC" ]; then
 		DO_DIALOGS=0 luci_uninstall_rm_config=n "$SVC" uninstall </dev/null >/dev/null 2>&1
 	else

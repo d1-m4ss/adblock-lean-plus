@@ -3045,6 +3045,9 @@ do_stop()
 
 	debug_msg "STOP '${*:-"${SET_IDS}"}', force all: '${force_stop_all}'" ""
 
+	# native engine: blocking is the filter's; stopping means that it forwards everything
+	native_pause
+
 	[ -n "${CONFIG_LOADED}" ] || load_config
 
 	parse_dmsq_cfg
@@ -3698,9 +3701,10 @@ disable()
 		then
 			if sh "${ABL_LIB_DIR}/abl-native-uci.sh" revert 2>&1 | grep -q reverted
 			then
+				# dnsmasq first (it forwards to the DoH proxies again), then the filter goes
+				/etc/init.d/dnsmasq restart >/dev/null 2>&1
 				"${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}" stop >/dev/null 2>&1
 				"${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}" disable >/dev/null 2>&1
-				/etc/init.d/dnsmasq restart >/dev/null 2>&1
 			else
 				reg_fail "Failed to give dnsmasq its upstream servers back: the native filter is left running"
 				local rv=1

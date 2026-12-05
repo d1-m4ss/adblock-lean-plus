@@ -17,7 +17,8 @@ BIN="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
 R() { uci -c "${CONFDIR}" "$@"; }   # reads of the live configuration
 P() { uci -c "${PRIV}" "$@"; }      # the private copy
 die() { echo "abl-native-uci: $*" >&2; exit 1; }
-rm -rf "${PRIV}"; mkdir -p "${PRIV}" || die "can not create ${PRIV}"
+rm -rf "${PRIV}"; set -f
+mkdir -p "${PRIV}" || die "can not create ${PRIV}"
 [ -f "${CONFDIR}/dhcp" ] || die "${CONFDIR}/dhcp not found"
 cp "${CONFDIR}/dhcp" "${PRIV}/abldhcp" || die "can not copy dhcp"
 trap 'rm -rf "${PRIV}" /tmp/.uci/abldhcp' EXIT
@@ -56,6 +57,8 @@ apply)
 	for s in ${gen}; do printf '%s\n' "${s}" | sed 's/#/:/'; done > "${UPS}.tmp" && mv -f "${UPS}.tmp" "${UPS}" || die "can not write ${UPS}"
 	# shellcheck disable=SC2046
 	set_list $(domain_specific) "${FILTER}"
+	# the filter starts at boot, before dnsmasq
+	[ -x /etc/init.d/abl-engine ] && /etc/init.d/abl-engine enable >/dev/null 2>&1
 	echo applied
 	;;
 revert)
