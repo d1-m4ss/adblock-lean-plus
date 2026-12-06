@@ -40,6 +40,12 @@ check('zone name: winter time now', mod.fmtTime(ts, 'datetime'), '2026-12-06 02:
 check('zone name: summer time in October', mod.fmtTime(Date.UTC(2026, 9, 20, 12, 0, 0) / 1000, 'datetime'), '2026-10-20 15:00:00');
 check('zone name: the hour after the change', mod.fmtTime(Date.UTC(2026, 9, 25, 1, 30, 0) / 1000, 'time'), '03:30:00');
 mod.setTz(7200, 'No/Such_Zone');
-check('an unknown zone name keeps the last good one', mod.fmtTime(Date.UTC(2026, 9, 20, 12, 0, 0) / 1000, 'hm'), '15:00');
+check('an unknown zone name: the offset alone', mod.fmtTime(Date.UTC(2026, 9, 20, 12, 0, 0) / 1000, 'hm'), '14:00');
+// LuCI's own zone names have spaces where the browser's have '_'
+mod.setTz(-18000, 'America/New York');
+check('zone with a space: summer time in July', mod.fmtTime(Date.UTC(2026, 6, 1, 12, 0, 0) / 1000, 'hm'), '08:00');
+check('zone with a space: winter time in December', mod.fmtTime(ts, 'hm'), '19:00');
+mod.setTz(7200, '');
+check('no zone name: the offset alone', mod.fmtTime(Date.UTC(2026, 6, 1, 12, 0, 0) / 1000, 'hm'), '14:00');
 console.log((fails ? 'FAIL ' + fails : 'PASS ' + (n - fails)) + '/' + n);
 process.exit(fails ? 1 : 0);

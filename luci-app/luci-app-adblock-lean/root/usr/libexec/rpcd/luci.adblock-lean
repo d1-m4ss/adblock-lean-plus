@@ -547,7 +547,8 @@ m_get_querylog() {
 	case "$span_from$span_n" in ''|*[!0-9]*) ;; *) json_add_int log_from "$span_from"; json_add_int log_count "$span_n" ;; esac
 	json_add_array rows
 	while IFS='	' read -r ts ip host type res name list; do
-		case "$ts" in ''|more*|span*) continue ;; esac
+		# records only (a message of a tool, e.g. a log file rotated away while it was read, is not one)
+		case "$ts" in ''|*[!0-9]*) continue ;; esac
 		[ "$host" != - ] || host=''
 		json_add_array; json_add_int '' "$ts"; json_add_string '' "$ip"; json_add_string '' "$host"
 		json_add_string '' "$type"; json_add_string '' "$res"; json_add_string '' "$name"

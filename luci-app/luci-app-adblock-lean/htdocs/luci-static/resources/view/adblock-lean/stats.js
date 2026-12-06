@@ -139,18 +139,6 @@ function tint(code) {
 	var c = code === 'b' ? [ '229,83,75', .13 ] : (code === 'f' || code === 'c') ? [ '91,141,239', .07 ] : null;
 	return c ? 'background:rgba(' + c[0] + ',' + c[1] + ');box-shadow:inset 3px 0 0 rgb(' + c[0] + ')' : '';
 }
-// an on/off switch (a button with role=switch: themes leave it alone); onClick runs on a click while not disabled
-function toggle(on, disabled, onClick) {
-	return E('button', { 'type': 'button', 'role': 'switch', 'aria-checked': on ? 'true' : 'false', 'disabled': disabled ? '' : null,
-		'title': on ? _('Switch off') : _('Switch on'),
-		'style': 'position:relative;flex:none;width:2.8em;height:1.5em;padding:0;border:0;border-radius:.75em;cursor:' + (disabled ? 'default' : 'pointer') +
-			';opacity:' + (disabled ? .6 : 1) + ';background:' + (on ? '#3a9a5b' : 'rgba(128,128,128,.45)'),
-		'click': function(ev) { ev.preventDefault(); if (!ev.currentTarget.disabled) return onClick(); } }, [
-		E('span', { 'style': 'position:absolute;top:.2em;left:' + (on ? '1.5em' : '.2em') + ';width:1.1em;height:1.1em;border-radius:50%;background:#fff;' +
-			'box-shadow:0 1px 2px rgba(0,0,0,.3)' })
-	]);
-}
-
 function table(head, rows, empty, tints) {
 	return E('table', { 'class': 'table' }, [
 		E('tr', { 'class': 'tr table-titles' }, head.map(function(h) { return E('th', { 'class': 'th' }, [ T(h) ]); }))
@@ -189,6 +177,8 @@ return view.extend({
 		var apply = function(m) {
 			return callSetStats(m).then(function(r) {
 				if (!r || !r.ok) throw new Error((r && r.error) || _('failed'));
+				// draw the settings again in any case (a quick switch may never be seen as running)
+				self.shape = null;
 				return self.refresh();
 			}).catch(function(e) {
 				ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error');
@@ -198,11 +188,14 @@ return view.extend({
 			});
 		};
 		// the main switch: off removes the collected data, so it asks first
-		var sw = toggle(on, busy, function() {
-			if (on && !confirm(_('Turn the statistics off? The data collected so far is deleted.')))
+		var sw = liststatus.switchBox({ 'id': 'abl-stats-on', 'checked': on ? '' : null, 'disabled': busy ? '' : null, 'change': function(ev) {
+			if (on && !confirm(_('Turn the statistics off? The data collected so far is deleted.'))) {
+				ev.target.checked = true;
 				return;
+			}
+			ev.target.disabled = true;
 			return apply(on ? 'off' : 'log');
-		});
+		} });
 		var mb = (+st.segs || 4) / 2;
 		var sub = 'display:block;margin:.45em 0 0 3.4em';
 		return E([], [
@@ -409,7 +402,7 @@ return view.extend({
 			q.log_count ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.2em 0 .5em 0' }, [ T(_('The log holds %s queries, from %s to now.')
 				.format(fmtInt(q.log_count), when(q.log_from, now))) ]) : '',
 			table([ _('Time'), _('Device'), _('Name'), _('Type'), _('Result'), '' ], rows,
-				this.search || this.filter !== 'all' ? _('Nothing matches') : _('No queries yet'),
+				this.search || this.filter !== 'all' || this.period ? _('Nothing matches') : _('No queries yet'),
 				(q.rows || []).map(function(r) { return tint(r[4]); })),
 			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;margin-top:.5em' }, [
 				E('button', { 'class': 'cbi-button', 'disabled': this.page > 0 ? null : '', 'click': function() { return go(self.page - 1); } }, '← ' + _('Newer')),

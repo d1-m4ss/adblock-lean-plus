@@ -294,7 +294,7 @@ page() {
 	# shellcheck disable=SC2086
 	for oldest in ${files}; do :; done
 	# shellcheck disable=SC2086
-	span="span $(head -n1 "${oldest}" | cut -f1) $(cat ${files} | wc -l)"
+	span="span $(head -n1 "${oldest}" 2>/dev/null | cut -f1) $(cat ${files} 2>/dev/null | wc -l)"
 	# shellcheck disable=SC2086
 	${AWK} -F '\t' -v f="${f}" -v p="${p}" -v q="${q}" -v s="${s}" -v sp="${span}" -v rows="${ROWS}" -v L="${LEASES}" '
 		BEGIN { while ((getline l < L) > 0) { split(l, a, " "); if (a[4] != "*") host[a[3]] = a[4] }
@@ -354,19 +354,31 @@ native_cleanup() {
 	! unload_conf || { ${RUNNING} && ${RESTART}; }
 	rm -f "${RUN}"/abl-q.*
 }
+# the filter reads the mode when it starts: a failed restart puts the previous mode back and starts the filter with it,
+# so that the mode on file is always the one the filter runs (the LuCI page and a backup read it)
+native_restart() { # 1: previous content of the mode file ('' for none)
+	if ${ENGINE_INIT} restart >/dev/null 2>&1 && native_up; then return 0; fi
+	if [ -n "$1" ]; then printf '%s\n' "$1" > "${MODE_FILE}"; else rm -f "${MODE_FILE}"; fi
+	${ENGINE_INIT} restart >/dev/null 2>&1
+	die "the filter did not come back after the restart (see logread -e abl-engine); the previous setting is kept"
+}
 native_on() {
+	local was
 	case "$1" in counts|log) ;; *) die "mode must be counts or log" ;; esac
+	lock
 	native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1
+	was="$(cat "${MODE_FILE}" 2>/dev/null)"
 	mkdir -p "${CFG_DIR}" && echo "mode=$1" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"
-	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
-	native_up || die "the filter did not come back after the restart (see logread -e abl-engine)"
+	native_restart "${was}"
 	say "statistics on ($1)"
 }
 native_off() {
+	local was
+	lock
 	native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1
+	was="$(cat "${MODE_FILE}" 2>/dev/null)"
 	rm -f "${MODE_FILE}"
-	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
-	native_up || die "the filter did not come back after the restart (see logread -e abl-engine)"
+	native_restart "${was}"
 	say "statistics off"
 }
 if native; then

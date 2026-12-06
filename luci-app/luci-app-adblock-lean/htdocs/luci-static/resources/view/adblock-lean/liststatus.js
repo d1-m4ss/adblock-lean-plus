@@ -35,13 +35,21 @@ function reason(code) {
 
 // Times as LuCI shows them (Status → Overview, System log): 24 hours, the date as YYYY-MM-DD, in the router's time zone.
 // tz: the router's offset from UTC in seconds, from the backend (tz_offset); until it is known, the browser's own zone.
-var tz = null, tzFmt = null;
+var tz = null, tzFmt = null, tzName = null;
 // sec: the router's offset now; name: its zone (Europe/Kyiv), which also knows the summer time of older times
 function setTz(sec, name) {
 	if (sec !== undefined && sec !== null && sec !== '' && isFinite(+sec))
 		tz = +sec;
-	if (name && typeof Intl === 'object' && (!tzFmt || tzFmt.resolvedOptions().timeZone !== name)) {
-		// a name the browser does not know: the last good one (or the offset) stays
+	if (name === undefined)
+		return;
+	// LuCI writes zone names with spaces (America/New York); the browser knows them with '_'
+	name = name ? String(name).replace(/ /g, '_') : '';
+	if (name === tzName)
+		return;
+	tzName = name;
+	tzFmt = null;
+	// a name the browser does not know (or none): the offset alone
+	if (name && typeof Intl === 'object') {
 		try {
 			tzFmt = new Intl.DateTimeFormat('en-US', { timeZone: name, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric',
 				hour: 'numeric', minute: 'numeric', second: 'numeric' });
@@ -75,6 +83,32 @@ function fmtTime(ts, what) {
 	return date + ' ' + two(h) + ':' + two(m) + ':' + two(s);
 }
 
+// An on/off switch: a checkbox drawn as a sliding switch, the same on every page (statistics, the DoH switch, the lists).
+// It stays a checkbox (checked, change), so forms and code that read .checked keep working. The look is a style sheet added
+// once; the theme's own checkbox look is switched off for it (footstrap and others style checkboxes themselves).
+function switchBox(attrs) {
+	if (!document.getElementById('abl-switch-css')) {
+		var css = 'input[type=checkbox].abl-switch{-webkit-appearance:none!important;appearance:none!important;position:relative!important;' +
+			'flex:none;display:inline-block!important;width:2.8em!important;height:1.5em!important;min-width:0!important;margin:0!important;padding:0!important;' +
+			'border:0!important;border-radius:.75em!important;background:rgba(128,128,128,.45)!important;box-shadow:none!important;' +
+			'cursor:pointer;vertical-align:middle;transition:background .15s}' +
+			'input[type=checkbox].abl-switch::before{display:none!important;content:none!important}' +
+			'input[type=checkbox].abl-switch::after{content:""!important;display:block!important;position:absolute!important;top:.2em!important;' +
+			'left:.2em!important;width:1.1em!important;height:1.1em!important;border-radius:50%!important;background:#fff!important;' +
+			'box-shadow:0 1px 2px rgba(0,0,0,.3)!important;transition:left .15s;border:0!important;transform:none!important;' +
+			// footstrap draws its check mark as a mask on ::after
+			'-webkit-mask:none!important;mask:none!important;background-image:none!important;opacity:1!important}' +
+			'input[type=checkbox].abl-switch:checked{background:#3a9a5b!important}' +
+			'input[type=checkbox].abl-switch:checked::after{left:1.5em!important}' +
+			'input[type=checkbox].abl-switch:disabled{opacity:.55;cursor:default}' +
+			'input[type=checkbox].abl-switch:focus-visible{outline:2px solid #5b8def;outline-offset:2px}';
+		document.head.appendChild(E('style', { 'id': 'abl-switch-css' }, css));
+	}
+	var a = Object.assign({ 'type': 'checkbox', 'role': 'switch' }, attrs || {});
+	a['class'] = 'abl-switch' + (a['class'] ? ' ' + a['class'] : '');
+	return E('input', a);
+}
+
 function when(ts) {
 	return fmtTime(ts, 'minute');
 }
@@ -100,6 +134,7 @@ return baseclass.extend({
 	reason: reason,
 	badge: badge,
 	setTz: setTz,
+	switchBox: switchBox,
 	fmtTime: fmtTime,
 
 	// the router's list_status array as a map by list address

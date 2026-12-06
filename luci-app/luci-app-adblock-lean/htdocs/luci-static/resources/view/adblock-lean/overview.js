@@ -69,6 +69,12 @@ function waitIdle(call, max, label) {
 	return poll();
 }
 
+// the last line of the DoH switch's log, without its markers: what it does right now
+function lastStep(log) {
+	var l = String(log || '').trim().split('\n').pop() || '';
+	return l.replace(/^(WARNING|ERROR): /, '').slice(0, 120);
+}
+
 function note(message, kind) {
 	ui.addNotification(null, E('p', {}, document.createTextNode(message)), kind);
 }
@@ -182,11 +188,14 @@ return view.extend({
 		var on = d.state === 'on' || d.state === 'partial';
 		var words = { added: _('added by this switch'), yours: _('your own setting, left as it is'), none: _('not set'),
 			missing: _('missing'), changed: _('changed by you') };
-		var box = E('input', { 'type': 'checkbox', 'id': 'abl-doh', 'checked': on ? '' : null, 'disabled': d.running ? '' : null,
+		var box = liststatus.switchBox({ 'id': 'abl-doh', 'checked': on ? '' : null, 'disabled': d.running ? '' : null,
 			'change': L.bind(this.handleDoh, this) });
 		return E('div', {}, [
 			E('label', { 'style': 'display:flex;gap:.6em;align-items:center' }, [ box,
-				E('strong', {}, d.running ? _('Working…') : on ? _('ON') : _('OFF')),
+				// while it works: a spinner and its latest step (it downloads the lists again and changes the firewall: about a minute)
+				d.running ? E('span', { 'class': 'spinning', 'id': 'abl-doh-busy' }, [ E('strong', {}, _('Working…')), ' ',
+					E('span', { 'style': 'opacity:.75' }, document.createTextNode(lastStep(d.log) || _('this takes about a minute'))) ])
+					: E('strong', {}, on ? _('ON') : _('OFF')),
 				d.state === 'partial' ? E('em', { 'style': 'color:#c62828' }, _('incomplete: switch off and on again')) : '' ]),
 			// list_loaded 'unknown' (the update kept the previous blocklist) is left to the warning in Status
 			on && d.list_loaded === 'no' && !d.running ? E('div', { 'class': 'alert-message warning', 'style': 'margin-top:.5em' },
@@ -208,6 +217,11 @@ return view.extend({
 			return;
 		}
 		box.disabled = true;
+		// at once, before the router answers: the switch is working
+		var lab = box.parentNode;
+		if (lab && lab.children[1])
+			lab.replaceChild(E('span', { 'class': 'spinning' }, [ E('strong', {}, _('Working…')), ' ',
+				E('span', { 'style': 'opacity:.75' }, _('this takes about a minute')) ]), lab.children[1]);
 		this.dohShown = null;
 		return callSetDoh(enable ? 1 : 0).then(function(r) {
 			if (!r.ok)

@@ -131,8 +131,8 @@ return view.extend({
 	subRow: function(sub) {
 		var tr = E('tr', { 'class': 'tr abl-sub' }, [
 			E('td', { 'class': 'td', 'style': 'width:3em;text-align:center' },
-				E('input', { 'type': 'checkbox', 'class': 'abl-en', 'checked': sub.enabled ? '' : null,
-					'title': _('Switched off subscriptions stay in the list but are not downloaded'),
+				liststatus.switchBox({ 'class': 'abl-en', 'checked': sub.enabled ? '' : null,
+					'title': _('Switched off subscriptions stay in the list but are not downloaded (Save & Apply below)'),
 					'change': function(ev) { showStatus(ev.target.closest('tr')); } })),
 			E('td', { 'class': 'td' }, [
 				// a text node: the name may come from the downloaded catalog
