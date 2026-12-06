@@ -466,8 +466,9 @@ the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
 
 ### Statistics and query log
 
-Optional and **off by default**. *Services → Adblock-lean-plus → Statistics*: "Collect statistics" and, under it, "Keep the
-query log" (on by default; off keeps counters and top lists only, without who asked for what). On the router:
+Optional and **off by default**. *Services → Adblock-lean-plus → Statistics*: the **Statistics** switch (takes effect at once)
+and, while it is on, "Keep the query log" (on by default; off keeps counters and top lists only, without who asked for what)
+and "Show the answer times of the upstream DNS servers" (a setting of the browser). On the router:
 `sh /usr/lib/adblock-lean/abl-stats.sh on counts|log`, `off`, `status`.
 
 - **Counters and top lists:** queries per hour for the last 24 hours (allowed / blocked), how many came from the cache,
@@ -477,7 +478,7 @@ query log" (on by default; off keeps counters and top lists only, without who as
 - **Query log** ("Keep the query log"): 50 queries per page, newest first, filter *blocked / allowed*, search by name,
   device or address; device names come from the DHCP leases. Times are shown as on the router (its time zone, 24 hours).
   *Allowed · cache* means the answer came from the cache; *Allowed*, from an upstream DNS server (the DoH proxies or any
-  other). The answer times of the upstream servers can be hidden (a checkbox under the setting, kept in the browser). It shows which device asked for which name: tell the
+  other). It shows which device asked for which name: tell the
   people using your network, or keep to counters.
 - Everything is in RAM (`/tmp/abl-stats`): at most 6 MB of query log on routers with 512 MB of RAM or more (2 MB
   below; the oldest is dropped, so how many hours it covers depends on your traffic), and it starts anew after a reboot.

@@ -139,6 +139,18 @@ function tint(code) {
 	var c = code === 'b' ? [ '229,83,75', .13 ] : (code === 'f' || code === 'c') ? [ '91,141,239', .07 ] : null;
 	return c ? 'background:rgba(' + c[0] + ',' + c[1] + ');box-shadow:inset 3px 0 0 rgb(' + c[0] + ')' : '';
 }
+// an on/off switch (a button with role=switch: themes leave it alone); onClick runs on a click while not disabled
+function toggle(on, disabled, onClick) {
+	return E('button', { 'type': 'button', 'role': 'switch', 'aria-checked': on ? 'true' : 'false', 'disabled': disabled ? '' : null,
+		'title': on ? _('Switch off') : _('Switch on'),
+		'style': 'position:relative;flex:none;width:2.8em;height:1.5em;padding:0;border:0;border-radius:.75em;cursor:' + (disabled ? 'default' : 'pointer') +
+			';opacity:' + (disabled ? .6 : 1) + ';background:' + (on ? '#3a9a5b' : 'rgba(128,128,128,.45)'),
+		'click': function(ev) { ev.preventDefault(); if (!ev.currentTarget.disabled) return onClick(); } }, [
+		E('span', { 'style': 'position:absolute;top:.2em;left:' + (on ? '1.5em' : '.2em') + ';width:1.1em;height:1.1em;border-radius:50%;background:#fff;' +
+			'box-shadow:0 1px 2px rgba(0,0,0,.3)' })
+	]);
+}
+
 function table(head, rows, empty, tints) {
 	return E('table', { 'class': 'table' }, [
 		E('tr', { 'class': 'tr table-titles' }, head.map(function(h) { return E('th', { 'class': 'th' }, [ T(h) ]); }))
@@ -172,44 +184,56 @@ return view.extend({
 	},
 
 	renderSettings: function(st) {
-		var self = this, mode = st.mode || 'off';
-		// the three modes as a switch and, under it, the query log (on by default; off keeps counters and top lists only)
-		var logBox = E('input', { 'type': 'checkbox', 'id': 'abl-stats-log', 'checked': mode !== 'counts' ? '' : null,
-			'disabled': st.running || mode === 'off' ? '' : null });
-		var onBox = E('input', { 'type': 'checkbox', 'id': 'abl-stats-on', 'checked': mode !== 'off' ? '' : null, 'disabled': st.running ? '' : null,
-			'change': function(ev) { logBox.disabled = !ev.target.checked; } });
-		var sel = E('div', {}, [
-			E('label', { 'style': 'display:block;font-weight:600' }, [ onBox, ' ', _('Collect statistics') ]),
-			E('label', { 'style': 'display:block;margin:.3em 0 0 1.6em' }, [ logBox, ' ', _('Keep the query log (it shows which device asked for which name)') ])
-		]);
+		var self = this, mode = st.mode || 'off', on = mode !== 'off', busy = !!st.running;
+		// a change of the mode takes effect at once (the router restarts dnsmasq or the filter): no Apply button
+		var apply = function(m) {
+			return callSetStats(m).then(function(r) {
+				if (!r || !r.ok) throw new Error((r && r.error) || _('failed'));
+				return self.refresh();
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error');
+				// nothing changed on the router: draw the settings again (the switch and the boxes as they really are)
+				self.shape = null;
+				return self.refresh();
+			});
+		};
+		// the main switch: off removes the collected data, so it asks first
+		var sw = toggle(on, busy, function() {
+			if (on && !confirm(_('Turn the statistics off? The data collected so far is deleted.')))
+				return;
+			return apply(on ? 'off' : 'log');
+		});
 		var mb = (+st.segs || 4) / 2;
+		var sub = 'display:block;margin:.45em 0 0 3.4em';
 		return E([], [
 			// native engine: the filter counts the queries itself (at most 20,000 queries / 2 MB of names in its query log)
 			E('p', {}, st.native_stats
 				? _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and started anew after a reboot or a restart of the filter. The filter counts the queries it answers; dnsmasq logs nothing.')
 				: _('Optional. Kept in RAM only (at most about %d MB of query log) and started anew after a reboot. To collect it, dnsmasq logs every query; this costs well under 1 ms per answer.').format(mb)),
-			E('p', {}, E('em', {}, _('The query log shows which device asked for which name. Tell the people using this network, or keep it to counters.'))),
-			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Apply again to restart.').format(st.stopped)) ]) : '',
-			sel,
-			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;flex-wrap:wrap;margin-top:.5em' }, [
-				E('button', { 'class': 'cbi-button cbi-button-apply', 'disabled': st.running ? '' : null, 'click': function() {
-					var m = !onBox.checked ? 'off' : logBox.checked ? 'log' : 'counts';
-					return callSetStats(m).then(function(r) {
-						if (!r || !r.ok) throw new Error((r && r.error) || _('failed'));
-						return self.refresh();
-					}).catch(function(e) { ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error'); });
-				} }, _('Apply')),
-				st.running ? E('span', { 'class': 'spinning' }, _('Applying: dnsmasq restarts…')) : ''
+			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Switch it off and on again to restart.').format(st.stopped)) ]) : '',
+			E('div', { 'style': 'display:flex;gap:.7em;align-items:center' }, [
+				sw,
+				E('strong', {}, _('Statistics')),
+				busy ? E('span', { 'class': 'spinning' }, st.native_stats ? _('Applying: the filter restarts…') : _('Applying: dnsmasq restarts…'))
+					: E('span', { 'style': 'opacity:.75' }, on ? _('on') : _('off'))
 			]),
-			mode !== 'off' ? E('label', { 'style': 'display:block;margin-top:.6em' }, [
+			// only while it is on: what it keeps and what this page shows
+			on ? E('label', { 'style': sub }, [
+				E('input', { 'type': 'checkbox', 'id': 'abl-stats-log', 'checked': mode === 'log' ? '' : null, 'disabled': busy ? '' : null,
+					'change': function(ev) { ev.target.disabled = true; return apply(ev.target.checked ? 'log' : 'counts'); } }),
+				' ', _('Keep the query log'),
+				E('div', { 'style': 'font-size:90%;opacity:.75;margin-left:1.5em' }, _('It shows which device asked for which name: tell the people using this network. Off: counters and top lists only.'))
+			]) : '',
+			on ? E('label', { 'style': sub }, [
 				E('input', { 'type': 'checkbox', 'checked': self.upstreamShown() ? '' : null, 'change': function(ev) {
 					try { window.localStorage.setItem('abl-stats-upstream', ev.target.checked ? 'on' : 'off'); } catch (e) {}
 					var d = document.getElementById('abl-stats-day');
 					if (d && self.dayStats) dom.content(d, self.renderDay(self.dayStats));
 				} }),
-				' ', _('Show the answer times of the upstream DNS servers (this browser only)')
+				' ', _('Show the answer times of the upstream DNS servers'),
+				E('div', { 'style': 'font-size:90%;opacity:.75;margin-left:1.5em' }, _('A setting of this browser; the router measures them anyway.'))
 			]) : '',
-			st.switch_log && !st.running && /ERROR|WARNING/.test(st.switch_log) ? E('pre', { 'style': 'white-space:pre-wrap' }, [ T(st.switch_log) ]) : ''
+			st.switch_log && !busy && /ERROR|WARNING/.test(st.switch_log) ? E('pre', { 'style': 'white-space:pre-wrap' }, [ T(st.switch_log) ]) : ''
 		]);
 	},
 
@@ -446,7 +470,7 @@ return view.extend({
 			if (shape !== self.shape) {
 				// the setting changed: everything below it changes too
 				self.shape = shape;
-				return callQuerylog(self.filter, self.page, self.search).then(function(q) {
+				return callQuerylog(self.filter, self.page, self.search, self.period).then(function(q) {
 					dom.content(document.getElementById('abl-stats-body'), self.renderBody(st, q));
 				});
 			}
