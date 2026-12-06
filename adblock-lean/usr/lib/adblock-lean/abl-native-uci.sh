@@ -79,7 +79,9 @@ apply)
 	echo applied
 	;;
 revert)
-	if [ "$(general)" != "${FILTER}" ]; then
+	# not applied any more only when general servers exist and the filter is not among them (put back by hand); an empty
+	# list or the filter next to other servers goes the full way below: the saved list must not be lost
+	if [ -n "$(general)" ] && ! general | grep -qx "${FILTER}"; then
 		# the servers were put back by hand: what is left of the change is dnsmasq's cachesize (and the saved files)
 		if [ -s "${CSAVED}" ]; then
 			cs="$(cat "${CSAVED}")"

@@ -430,12 +430,12 @@ return view.extend({
 		]));
 		return E([], [
 			E('table', { 'class': 'table' }, rows),
-			// no own margin: the theme indents descriptions to make room for their '?' sign
-			showUniq ? E('div', { 'class': 'cbi-value-description' }, [
+			// same look as the note under the statistics: plain text without the theme's indent for the '?' sign
+			showUniq ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [
 				_('Unique: domains that no other block list has (allowlisted ones included).'),
 				liststatus.badge('warn', _('under 1% of the list: it adds almost nothing, switching it off loses little.'))
 			]) : '',
-			st.lists_at ? E('p', { 'class': 'cbi-value-description' },
+			st.lists_at ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' },
 				_('From the list update at %s.').format(new Date(st.lists_at * 1000).toLocaleString())) : ''
 		]);
 	},

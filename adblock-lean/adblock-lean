@@ -959,6 +959,7 @@ mk_upgrade_keep_file()
 			"${ABL_CFG_DIR:?}/native-index" \
 			"${ABL_CFG_DIR:?}/upstreams.conf" \
 			"${ABL_CFG_DIR:?}/uci-servers.saved" \
+			"${ABL_CFG_DIR:?}/cachesize.saved" \
 			"${ABL_CFG_DIR:?}/ntp-exceptions-added-by-installer" \
 			"/usr/sbin/adblock-lean-plus-update" \
 			"/usr/sbin/adblock-lean-plus-uninstall" \

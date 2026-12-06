@@ -115,11 +115,16 @@ function legend(items) {
 	}));
 }
 
-function table(head, rows, empty) {
+// a faint tint and a stripe on the left tell blocked (red) from allowed (blue) rows at a glance; rgba works on light and dark themes
+function tint(code) {
+	var c = code === 'b' ? [ '229,83,75', .13 ] : (code === 'f' || code === 'c') ? [ '91,141,239', .07 ] : null;
+	return c ? 'background:rgba(' + c[0] + ',' + c[1] + ');box-shadow:inset 3px 0 0 rgb(' + c[0] + ')' : '';
+}
+function table(head, rows, empty, tints) {
 	return E('table', { 'class': 'table' }, [
 		E('tr', { 'class': 'tr table-titles' }, head.map(function(h) { return E('th', { 'class': 'th' }, [ T(h) ]); }))
-	].concat(rows.length ? rows.map(function(r) {
-		return E('tr', { 'class': 'tr' }, r.map(function(c) { return E('td', { 'class': 'td' }, [ typeof c === 'object' ? c : T(c) ]); }));
+	].concat(rows.length ? rows.map(function(r, i) {
+		return E('tr', { 'class': 'tr', 'style': tints && tints[i] || null }, r.map(function(c) { return E('td', { 'class': 'td' }, [ typeof c === 'object' ? c : T(c) ]); }));
 	}) : [ E('tr', { 'class': 'tr placeholder' }, [ E('td', { 'class': 'td', 'colspan': head.length }, [ E('em', {}, [ T(empty) ]) ]) ]) ]));
 }
 
@@ -185,10 +190,10 @@ return view.extend({
 			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]),
 			chart(lslots, 'line', 'ms'),
-			used.length ? E('p', { 'style': 'font-size:90%' }, [ T(up.map(function(u) {
+			used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
 			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
-				E('p', { 'style': 'font-size:90%' }, E('em', {}, _('No answer times yet: dnsmasq reports them every few minutes while this page is open.')))
+				E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, E('em', {}, _('No answer times yet: dnsmasq reports them every few minutes while this page is open.')))
 		]);
 	},
 
@@ -242,7 +247,8 @@ return view.extend({
 		return E([], [
 			q.ok === false ? E('div', { 'class': 'alert-message warning' }, [ T(q.error) ]) : '',
 			table([ _('Time'), _('Device'), _('Name'), _('Type'), _('Result'), '' ], rows,
-				this.search || this.filter !== 'all' ? _('Nothing matches') : _('No queries yet')),
+				this.search || this.filter !== 'all' ? _('Nothing matches') : _('No queries yet'),
+				(q.rows || []).map(function(r) { return tint(r[4]); })),
 			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;margin-top:.5em' }, [
 				E('button', { 'class': 'cbi-button', 'disabled': this.page > 0 ? null : '', 'click': function() { return go(self.page - 1); } }, '← ' + _('Newer')),
 				E('span', {}, _('page %d').format(this.page + 1)),
