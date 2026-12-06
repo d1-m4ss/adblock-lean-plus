@@ -338,16 +338,16 @@ return view.extend({
 			}));
 		return E([], [
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Settings')), E('div', { 'id': 'abl-stats-settings' }, this.renderSettings(st)) ]),
-			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Last 24 hours')), sinceNote(st), E('div', { 'id': 'abl-stats-day' }, this.renderDay(st)) ]) : '',
-			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Top lists (24 hours, approximate)')), E('div', { 'id': 'abl-stats-tops' }, this.renderTops(st)) ]) : '',
+			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Last 24 hours')), sinceNote(st), E('div', { 'id': 'abl-stats-day', 'style': 'padding-inline:var(--aC,0px)' }, this.renderDay(st)) ]) : '',
+			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Top lists (24 hours, approximate)')), E('div', { 'id': 'abl-stats-tops', 'style': 'padding-inline:var(--aC,0px)' }, this.renderTops(st)) ]) : '',
 			st.mode === 'log' ? E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Query log')),
-				E('div', { 'style': 'display:flex;gap:.5em;flex-wrap:wrap;margin-bottom:.5em' }, [
+				E('div', { 'style': 'display:flex;gap:.5em;flex-wrap:wrap;margin-bottom:.5em;padding-inline:var(--aC,0px)' }, [
 					filter, search,
 					E('button', { 'class': 'cbi-button', 'title': _('Clear the search'), 'click': function() { search.value = ''; clearTimeout(timer); return run(''); } }, '×'),
 					E('button', { 'class': 'cbi-button', 'click': function() { return self.loadLog(); } }, _('Refresh'))
 				]),
-				E('div', { 'id': 'abl-qlog' }, this.renderLog(q, st.now))
+				E('div', { 'id': 'abl-qlog', 'style': 'padding-inline:var(--aC,0px)' }, this.renderLog(q, st.now))
 			]) : ''
 		]);
 	},
