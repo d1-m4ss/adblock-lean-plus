@@ -173,10 +173,14 @@ return view.extend({
 
 	renderSettings: function(st) {
 		var self = this, mode = st.mode || 'off';
-		var sel = E('select', { 'class': 'cbi-input-select', 'id': 'abl-stats-mode', 'disabled': st.running ? '' : null }, [
-			E('option', { 'value': 'off', 'selected': mode === 'off' ? '' : null }, _('Off')),
-			E('option', { 'value': 'counts', 'selected': mode === 'counts' ? '' : null }, _('Counters and top lists')),
-			E('option', { 'value': 'log', 'selected': mode === 'log' ? '' : null }, _('Counters, top lists and query log'))
+		// the three modes as a switch and, under it, the query log (on by default; off keeps counters and top lists only)
+		var logBox = E('input', { 'type': 'checkbox', 'id': 'abl-stats-log', 'checked': mode !== 'counts' ? '' : null,
+			'disabled': st.running || mode === 'off' ? '' : null });
+		var onBox = E('input', { 'type': 'checkbox', 'id': 'abl-stats-on', 'checked': mode !== 'off' ? '' : null, 'disabled': st.running ? '' : null,
+			'change': function(ev) { logBox.disabled = !ev.target.checked; } });
+		var sel = E('div', {}, [
+			E('label', { 'style': 'display:block;font-weight:600' }, [ onBox, ' ', _('Collect statistics') ]),
+			E('label', { 'style': 'display:block;margin:.3em 0 0 1.6em' }, [ logBox, ' ', _('Keep the query log (it shows which device asked for which name)') ])
 		]);
 		var mb = (+st.segs || 4) / 2;
 		return E([], [
@@ -185,11 +189,11 @@ return view.extend({
 				? _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and started anew after a reboot or a restart of the filter. The filter counts the queries it answers; dnsmasq logs nothing.')
 				: _('Optional. Kept in RAM only (at most about %d MB of query log) and started anew after a reboot. To collect it, dnsmasq logs every query; this costs well under 1 ms per answer.').format(mb)),
 			E('p', {}, E('em', {}, _('The query log shows which device asked for which name. Tell the people using this network, or keep it to counters.'))),
-			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Choose a setting again to restart.').format(st.stopped)) ]) : '',
-			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;flex-wrap:wrap' }, [
-				sel,
+			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Apply again to restart.').format(st.stopped)) ]) : '',
+			sel,
+			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;flex-wrap:wrap;margin-top:.5em' }, [
 				E('button', { 'class': 'cbi-button cbi-button-apply', 'disabled': st.running ? '' : null, 'click': function() {
-					var m = document.getElementById('abl-stats-mode').value;
+					var m = !onBox.checked ? 'off' : logBox.checked ? 'log' : 'counts';
 					return callSetStats(m).then(function(r) {
 						if (!r || !r.ok) throw new Error((r && r.error) || _('failed'));
 						return self.refresh();
