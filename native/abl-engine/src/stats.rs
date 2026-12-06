@@ -6,6 +6,8 @@ use std::sync::Mutex;
 
 pub const RING_MAX: usize = 20_000; // recent queries kept in RAM (log mode)
 const RING_BYTES: usize = 2 * 1024 * 1024; // ... and at most this many bytes of names
+// what one record costs besides its name: the record itself and the allocator's share of the name's heap block
+const REC_COST: usize = std::mem::size_of::<Rec>() + 16;
 const NAMES_NOW: usize = 5_000; // distinct names per hour while it is the current hour
 const KEEP_B: usize = 50; // a closed hour keeps its busiest names and clients, like abl-stats
 const KEEP_C: usize = 10;
@@ -169,11 +171,11 @@ impl Stats {
         if s.log {
             while s.ring.len() >= RING_MAX || s.ring_bytes > RING_BYTES {
                 match s.ring.pop_front() {
-                    Some(r) => s.ring_bytes -= r.name.len() + 48,
+                    Some(r) => s.ring_bytes -= r.name.len() + REC_COST,
                     None => break,
                 }
             }
-            s.ring_bytes += name.len() + 48;
+            s.ring_bytes += name.len() + REC_COST;
             s.ring.push_back(Rec { t: now, client, qtype, res, name, list });
         }
     }
@@ -300,6 +302,12 @@ impl Stats {
 
     /// `abl-stats.sh page <all|blocked|allowed> <n> [search]`: 50 rows newest first, then "more 0|1"
     pub fn page(&self, filter: &str, page: usize, search: &str, host: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+        self.page_since(filter, page, search, 0, host)
+    }
+
+    /// as `page`, only records from `since` (epoch) on; the text ends with "span <oldest record> <records kept>" (when there are
+    /// any: what time the whole log covers) and "more 0|1"
+    pub fn page_since(&self, filter: &str, page: usize, search: &str, since: u64, host: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
         if !matches!(filter, "all" | "blocked" | "allowed") {
             return Err("filter: all, blocked or allowed".into());
         }
@@ -313,6 +321,10 @@ impl Stats {
         let mut out = String::new();
         let mut more = false;
         for r in s.ring.iter().rev() {
+            // newest first: the rest is older
+            if r.t < since {
+                break;
+            }
             let ok = match filter {
                 "all" => true,
                 "blocked" => r.res == Res::Blocked,
@@ -338,6 +350,9 @@ impl Stats {
                 out += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.t, addr, hn.unwrap_or_else(|| "-".into()), qtype_name(r.qtype), r.res.ch(), nm, ln);
             }
             got += 1;
+        }
+        if let Some(first) = s.ring.front() {
+            out += &format!("span {} {}\n", first.t, s.ring.len());
         }
         out += &format!("more {}\n", more as u8);
         Ok(out)
@@ -424,15 +439,20 @@ mod tests {
         let h = |a: &str| if a == "10.0.0.5" { Some("Laptop".to_string()) } else { None };
         let p0 = st.page("all", 0, "", &h).unwrap();
         let l: Vec<&str> = p0.lines().collect();
-        assert_eq!(l.len(), 51);
-        assert!(l[0].ends_with("\tn119.example\t-") && l[49].ends_with("\tn70.example\t-") && l[50] == "more 1");
+        assert_eq!(l.len(), 52);
+        assert!(l[0].ends_with("\tn119.example\t-") && l[49].ends_with("\tn70.example\t-") && l[50] == "span 1796400000 120" && l[51] == "more 1");
         assert_eq!(l[0].split('\t').collect::<Vec<_>>()[1..5], ["10.0.0.5", "Laptop", "A", "f"]);
         let p2 = st.page("all", 2, "", &h).unwrap();
-        assert!(p2.ends_with("n0.example\t-\nmore 0\n") && p2.lines().count() == 21);
+        assert!(p2.ends_with("n0.example\t-\nspan 1796400000 120\nmore 0\n") && p2.lines().count() == 22);
         let b = st.page("blocked", 0, "", &h).unwrap();
-        assert_eq!(b.lines().count(), 41); // 40 blocked + more
+        assert_eq!(b.lines().count(), 42); // 40 blocked + span + more
         assert!(b.ends_with("more 0\n"));
-        assert_eq!(st.page("all", 0, "LAPTOP", &h).unwrap().lines().count(), 51);
+        assert_eq!(st.page("all", 0, "LAPTOP", &h).unwrap().lines().count(), 52);
+        // only the last 10 seconds: 1796400110..119, newest first; the span still tells the whole log
+        let t = st.page_since("all", 0, "", 1_796_400_110, &h).unwrap();
+        let tl: Vec<&str> = t.lines().collect();
+        assert_eq!((tl.len(), tl[9].ends_with("\tn110.example\t-"), tl[10], tl[11]), (12, true, "span 1796400000 120", "more 0"));
+        assert_eq!(st.page_since("blocked", 0, "", 1_796_400_119, &h).unwrap(), "span 1796400000 120\nmore 0\n");
         assert!(st.page("all", 0, "n11", &h).unwrap().lines().next().unwrap().ends_with("n119.example\t-"));
         assert!(st.page("x", 0, "", &h).is_err() && st.page("all", 0, "a b", &h).is_err());
     }
@@ -460,7 +480,7 @@ mod tests {
         assert_eq!(s.lines().filter(|l| l.starts_with("hour ")).count(), 1);
         assert!(s.contains("a\\010hour\\032") || s.contains("\\010"), "{}", s);
         let p = st.page("all", 0, "", &nohost).unwrap();
-        assert_eq!(p.lines().count(), 2);
+        assert_eq!(p.lines().count(), 3);
         assert_eq!(p.lines().next().unwrap().split('\t').count(), 7);
     }
     #[test]

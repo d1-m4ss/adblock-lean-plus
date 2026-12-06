@@ -202,7 +202,8 @@ busybox awk -v D="${T}/d" 'BEGIN { for (i = 1; i <= 120; i++) {
 	f = i <= 50 ? D "/seg/0000000001" : i <= 100 ? D "/seg/0000000002" : D "/r.cur"
 	printf "%d\t10.0.0.%d\tA\t%s\tn%d.example\n", 1796400000 + i, (i % 2 ? 5 : 6), (i % 3 ? "f" : "b"), i > f } }'
 pg() { st page "$@"; }
-check "page 0: 50 rows, newest first, last line more 1" "$(pg all 0 | wc -l) $(pg all 0 | head -n1 | cut -f6) $(pg all 0 | sed -n 50p | cut -f6) $(pg all 0 | tail -n1)" "51 n120.example n71.example more 1"
+check "page 0: 50 rows, newest first, last line more 1" "$(pg all 0 | wc -l) $(pg all 0 | head -n1 | cut -f6) $(pg all 0 | sed -n 50p | cut -f6) $(pg all 0 | tail -n1)" "52 n120.example n71.example more 1"
+check "page: what the whole log covers (oldest record, records kept)" "$(pg all 0 | grep '^span')" "span 1796400001 120"
 check "page 0: client name from DHCP leases" "$(pg all 0 | head -n2 | cut -f2,3 | tr '\t\n' ': ')" "10.0.0.6:- 10.0.0.5:laptop "
 check "page 2: the last 20, more 0" "$(pg all 2 | head -n1 | cut -f6) $(pg all 2 | sed -n 20p | cut -f6) $(pg all 2 | tail -n1)" "n20.example n1.example more 0"
 check "page 1 ends exactly at the oldest: more 0" "$(pg blocked 0 | grep -c example) $(pg blocked 0 | tail -n1)" "40 more 0"
@@ -252,6 +253,12 @@ j=$(TZ=UTC sh "${R}" call get_stats </dev/null 2>&1); check "rpcd get_stats: tz_
 printf '1796400001\t10.0.0.6\tA\tb\tads.example\n1796400002\t10.0.0.5\tAAAA\tf\tok.example\n' > "${T}/d/r.cur"
 j=$(echo '{"filter":"all","page":0,"search":""}' | sh "${R}" call get_querylog 2>&1)
 check "rpcd get_querylog: rows newest first, empty client name" "$(jf '@.ok') $(jf '@.more') $(jf '@.rows[0][5]') $(jf '@.rows[0][2]'):$(jf '@.rows[1][2]'):$(jf '@.rows[1][4]')" "true false ok.example laptop::b"
+check "rpcd get_querylog: what the log covers" "$(jf '@.log_from') $(jf '@.log_count')" "1796400001 2"
+# a time window: the router's clock is far past these records, so the last 15 minutes hold none of them
+j=$(echo '{"filter":"all","page":0,"search":"","window":900}' | sh "${R}" call get_querylog 2>&1)
+check "rpcd get_querylog: window of 15 min, older records left out" "$(jf '@.ok') $(jf '@.rows[0][5]') $(jf '@.log_count')" "true  2"
+check "page since: only records from then on" "$(st page all 0 '' 1796400002 | cut -f6 | tr '\n' ' ')" "ok.example span 1796400001 2 more 0 "
+check "page since: not a number refused" "$(st page all 0 '' 12x)" "ERROR: since: a number"
 j=$(echo '{"filter":"all","page":0,"search":"a;b"}' | sh "${R}" call get_querylog 2>&1)
 check "rpcd get_querylog: bad search refused" "$(jf '@.ok')" "false"
 j=$(echo '{"mode":"loud"}' | sh "${R}" call set_stats 2>&1)

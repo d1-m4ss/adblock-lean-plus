@@ -426,6 +426,9 @@ json_tz() {
 	s=${z%????}; h=${z#?}; m=${h#??}; h=${h%??}
 	[ "$s" = - ] || s=''
 	json_add_int tz_offset "${s}$(( ${h#0} * 3600 + ${m#0} * 60 ))"
+	# the zone's name (System → System → Timezone, e.g. Europe/Kyiv): the browser then also gets summer time right for older times
+	z=$(uci -q get system.@system[0].zonename 2>/dev/null)
+	case "$z" in */*|UTC) json_add_string tz_name "$z" ;; esac
 }
 
 m_get_stats() {
@@ -518,23 +521,33 @@ m_get_stats() {
 
 # one page of the query log: 50 records, newest first
 m_get_querylog() {
-	local input filter page search out
+	local input filter page search window since=0 now out span_from span_n
 	read -r input
 	json_load "$input"
 	json_get_var filter filter
 	json_get_var page page
 	json_get_var search search
+	# window: only the last <window> seconds of the log (0 or none: all of it); the router's clock decides
+	json_get_var window window
+	now=$(date +%s)
+	case "$window" in ''|*[!0-9]*) ;; *) [ "$window" = 0 ] || since=$((now - window)) ;; esac
 	case "$filter" in all|blocked|allowed) ;; *) filter=all ;; esac
 	case "$page" in ''|*[!0-9]*) page=0 ;; esac
 	case "$search" in *[!A-Za-z0-9._:-]*) reply_fail "search: letters, digits and . _ : - only"; return ;; esac
 	[ -f "$STATS_SCRIPT" ] || { reply_fail "statistics are not installed"; return; }
-	out=$(sh "$STATS_SCRIPT" page "$filter" "$page" "$search" 2>&1) || { reply_fail "$out"; return; }
+	out=$(sh "$STATS_SCRIPT" page "$filter" "$page" "$search" "$since" 2>&1) || { reply_fail "$out"; return; }
 	json_init
 	json_add_boolean ok 1
 	json_add_boolean more "$(printf '%s\n' "$out" | sed -n 's/^more //p')"
+	json_add_int now "$now"
+	# what time the whole log covers: its oldest record and how many it keeps
+	read -r span_from span_n <<-EOF
+	$(printf '%s\n' "$out" | sed -n 's/^span //p')
+	EOF
+	case "$span_from$span_n" in ''|*[!0-9]*) ;; *) json_add_int log_from "$span_from"; json_add_int log_count "$span_n" ;; esac
 	json_add_array rows
 	while IFS='	' read -r ts ip host type res name list; do
-		case "$ts" in ''|more*) continue ;; esac
+		case "$ts" in ''|more*|span*) continue ;; esac
 		[ "$host" != - ] || host=''
 		json_add_array; json_add_int '' "$ts"; json_add_string '' "$ip"; json_add_string '' "$host"
 		json_add_string '' "$type"; json_add_string '' "$res"; json_add_string '' "$name"
@@ -555,6 +568,8 @@ m_set_stats() {
 	case "$mode" in off|counts|log) ;; *) reply_fail "mode must be off, counts or log"; return ;; esac
 	[ -f "$STATS_SCRIPT" ] || { reply_fail "statistics are not installed"; return; }
 	! stats_running || { reply_fail "the statistics switch is already running"; return; }
+	# not while the lists are updated or the DoH switch works: a dnsmasq restart in the middle of that
+	! is_busy || { reply_fail "adblock-lean is busy, try again when it has finished"; return; }
 	# it restarts dnsmasq and checks DNS: detach and let the page poll
 	if [ "$mode" = off ]; then
 		( setsid sh "$STATS_SCRIPT" off </dev/null >"$STATS_LOG" 2>&1 & )
@@ -973,7 +988,7 @@ case "$1" in
 		json_add_object get_doh_block; json_close_object
 		json_add_object set_doh_block; json_add_int enable 0; json_close_object
 		json_add_object get_stats; json_close_object
-		json_add_object get_querylog; json_add_string filter str; json_add_int page 0; json_add_string search str; json_close_object
+		json_add_object get_querylog; json_add_string filter str; json_add_int page 0; json_add_string search str; json_add_int window 0; json_close_object
 		json_add_object set_stats; json_add_string mode str; json_close_object
 		json_add_object log; json_close_object
 		json_dump

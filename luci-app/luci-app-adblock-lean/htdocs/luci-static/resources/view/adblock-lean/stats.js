@@ -8,9 +8,9 @@
 'require dom';
 'require view.adblock-lean.liststatus as liststatus';
 
-var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
+var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
 var callSetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'set_stats', params: [ 'mode' ], expect: { '': {} } });
-var callQuerylog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_querylog', params: [ 'filter', 'page', 'search' ], expect: { '': {} } });
+var callQuerylog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_querylog', params: [ 'filter', 'page', 'search', 'window' ], expect: { '': {} } });
 
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text' ], expect: { '': {} } });
@@ -165,7 +165,7 @@ function mini(head, rows, empty, rowStyle) {
 }
 
 return view.extend({
-	filter: 'all', page: 0, search: '',
+	filter: 'all', page: 0, search: '', period: 0,
 
 	load: function() {
 		return Promise.all([ callGetStats(), callQuerylog('all', 0, '') ]);
@@ -377,6 +377,9 @@ return view.extend({
 		var go = function(p) { self.page = Math.max(0, p); return self.loadLog(); };
 		return E([], [
 			q.ok === false ? E('div', { 'class': 'alert-message warning' }, [ T(q.error) ]) : '',
+			// what time the whole log covers (it keeps the latest queries; older ones are dropped)
+			q.log_count ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.2em 0 .5em 0' }, [ T(_('The log holds %s queries, from %s to now.')
+				.format(fmtInt(q.log_count), when(q.log_from, now))) ]) : '',
 			table([ _('Time'), _('Device'), _('Name'), _('Type'), _('Result'), '' ], rows,
 				this.search || this.filter !== 'all' ? _('Nothing matches') : _('No queries yet'),
 				(q.rows || []).map(function(r) { return tint(r[4]); })),
@@ -391,9 +394,9 @@ return view.extend({
 	loadLog: function() {
 		var self = this;
 		var id = this.seq = (this.seq || 0) + 1; // only the newest request may draw: a slow older answer must not overwrite it
-		return callQuerylog(this.filter, this.page, this.search).then(function(q) {
+		return callQuerylog(this.filter, this.page, this.search, this.period).then(function(q) {
 			if (id !== self.seq) return;
-			dom.content(document.getElementById('abl-qlog'), self.renderLog(q, Math.floor(Date.now() / 1000)));
+			dom.content(document.getElementById('abl-qlog'), self.renderLog(q, q.now || Math.floor(Date.now() / 1000)));
 		});
 	},
 
@@ -407,6 +410,11 @@ return view.extend({
 		var search = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'abl-qsearch', 'placeholder': _('name, device or address'), 'value': this.search,
 			'input': function(ev) { var v = ev.target.value; clearTimeout(timer); timer = self.timer = setTimeout(function() { run(v); }, 300); },
 			'keydown': function(ev) { if (ev.key === 'Enter') { clearTimeout(timer); return run(ev.target.value); } } });
+		// the time window: the log keeps only the latest queries (a few hours), so a choice of the last minutes or hours
+		var period = E('select', { 'class': 'cbi-input-select', 'id': 'abl-qwindow', 'title': _('Time'), 'change': function(ev) { self.period = +ev.target.value; self.page = 0; return self.loadLog(); } },
+			[ [ 0, _('All kept') ], [ 900, _('Last 15 minutes') ], [ 3600, _('Last hour') ], [ 14400, _('Last 4 hours') ] ].map(function(o) {
+				return E('option', { 'value': o[0], 'selected': self.period === o[0] ? '' : null }, o[1]);
+			}));
 		var filter = E('select', { 'class': 'cbi-input-select', 'id': 'abl-qfilter', 'change': function(ev) { self.filter = ev.target.value; self.page = 0; return self.loadLog(); } },
 			[ [ 'all', _('All') ], [ 'blocked', _('Blocked') ], [ 'allowed', _('Allowed') ] ].map(function(o) {
 				return E('option', { 'value': o[0], 'selected': self.filter === o[0] ? '' : null }, o[1]);
@@ -418,7 +426,7 @@ return view.extend({
 			st.mode === 'log' ? E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Query log')),
 				E('div', { 'style': 'display:flex;gap:.5em;flex-wrap:wrap;margin-bottom:.5em;padding-inline:var(--aC,0px)' }, [
-					filter, search,
+					period, filter, search,
 					E('button', { 'class': 'cbi-button', 'title': _('Clear the search'), 'click': function() { search.value = ''; clearTimeout(timer); return run(''); } }, '×'),
 					E('button', { 'class': 'cbi-button', 'click': function() { return self.loadLog(); } }, _('Refresh'))
 				]),

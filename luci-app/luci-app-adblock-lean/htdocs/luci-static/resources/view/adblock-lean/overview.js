@@ -9,17 +9,17 @@
 'require view.adblock-lean.names as listnames';
 'require view.adblock-lean.liststatus as liststatus';
 
-var callStatus = rpc.declare({ object: 'luci.adblock-lean', method: 'status', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
+var callStatus = rpc.declare({ object: 'luci.adblock-lean', method: 'status', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
 var callAction = rpc.declare({ object: 'luci.adblock-lean', method: 'action', params: [ 'name' ], expect: { '': {} } });
 var callCheck = rpc.declare({ object: 'luci.adblock-lean', method: 'check', params: [ 'domain' ], expect: { '': {} } });
 var callSetSchedule = rpc.declare({ object: 'luci.adblock-lean', method: 'set_schedule', params: [ 'schedule' ], expect: { '': {} } });
-var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
+var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
 var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscriptions', params: [ 'text', 'dry_run' ], expect: { '': {} } });
 var callCatalog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_catalog', expect: { '': {} } });
 var callGetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'get_doh_block', expect: { '': {} } });
 var callSetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'set_doh_block', params: [ 'enable' ], expect: { '': {} } });
 var callSetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'set_stats', params: [ 'mode' ], expect: { '': {} } });
-var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
+var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text', 'dry_run' ], expect: { '': {} } });
 
@@ -53,13 +53,16 @@ function parseBackup(text) {
 	return d;
 }
 
-// polls a status call (every 2 s, at most 90 s) until the router reports that its background job ended (running: false)
-function waitIdle(call) {
-	var until = Date.now() + 90000;
+// polls a status call every 2 s until the router reports that its background job ended (running: false); resolves with that
+// last status. Not finished after max seconds: rejects, so that nothing else is started while it still runs.
+function waitIdle(call, max, label) {
+	var until = Date.now() + max * 1000;
 	var poll = function() {
 		return L.resolveDefault(call(), {}).then(function(r) {
-			if (!r.running || Date.now() > until)
-				return;
+			if (!r.running)
+				return r;
+			if (Date.now() > until)
+				throw new Error(_('%s: still running after %d s, see its page').format(label, max));
 			return new Promise(function(ok) { window.setTimeout(ok, 2000); }).then(poll);
 		});
 	};
@@ -515,10 +518,15 @@ return view.extend({
 				'blocklist': block.text
 			};
 			// the switches of the Overview and Statistics pages, where this router has them
-			if (doh.available)
+			if (doh.available) {
 				data.doh_block = doh.state === 'on' || doh.state === 'partial';
-			if (stats.available && [ 'off', 'counts', 'log' ].indexOf(stats.mode || 'off') >= 0)
-				data.statistics = stats.mode || 'off';
+				// the switch added hagezi:doh itself: it is the switch's, not a list of the user (an import would keep it for good)
+				if (doh.list === 'added')
+					data.subscriptions = data.subscriptions.filter(function(s) { return String(s.source).toLowerCase() !== 'hagezi:doh'; });
+			}
+			// only a mode the router reported (an empty one would switch the statistics off on import)
+			if (stats.available && [ 'off', 'counts', 'log' ].indexOf(stats.mode) >= 0)
+				data.statistics = stats.mode;
 			var url = URL.createObjectURL(new Blob([ JSON.stringify(data, null, 2) + '\n' ], { 'type': 'application/json' }));
 			var a = E('a', { 'href': url, 'download': 'adblock-lean-plus-' + now.toISOString().slice(0, 10) + '.json', 'style': 'display:none' });
 			document.body.appendChild(a);
@@ -605,10 +613,20 @@ return view.extend({
 			if (d.doh_block === undefined)
 				return;
 			return L.resolveDefault(callGetDoh(), {}).then(function(doh) {
-				if (!doh.available || d.doh_block === (doh.state === 'on'))
+				// partial counts as on: importing "off" then takes back what is left of it
+				var on = function(x) { return x.state === 'on' || x.state === 'partial'; };
+				// already as in the file (on: fully on; off: nothing of it left)
+				if (!doh.available || (d.doh_block ? doh.state === 'on' : !on(doh)))
 					return;
-				return step(_('Block encrypted DNS bypass'), function() { return callSetDoh(d.doh_block ? 1 : 0); })()
-					.then(function() { return waitIdle(callGetDoh); });
+				var label = _('Block encrypted DNS bypass');
+				return callSetDoh(d.doh_block ? 1 : 0).then(must(label))
+					.then(function() { return waitIdle(callGetDoh, 300, label); })
+					// it runs in the background: done only when the router says so
+					.then(function(x) {
+						if (d.doh_block ? x.state !== 'on' : on(x))
+							throw new Error(label + ': ' + (x.log || _('failed')));
+						done.push(label);
+					});
 			});
 		})
 		.then(function() {
@@ -617,8 +635,14 @@ return view.extend({
 			return L.resolveDefault(callGetStats(), {}).then(function(stats) {
 				if (!stats.available || d.statistics === (stats.mode || 'off'))
 					return;
-				return step(_('Statistics'), function() { return callSetStats(d.statistics); })()
-					.then(function() { return waitIdle(callGetStats); });
+				var label = _('Statistics');
+				return callSetStats(d.statistics).then(must(label))
+					.then(function() { return waitIdle(callGetStats, 120, label); })
+					.then(function(x) {
+						if ((x.mode || 'off') !== d.statistics)
+							throw new Error(label + ': ' + (x.switch_log || x.stopped || _('failed')));
+						done.push(label);
+					});
 			});
 		})
 		.then(function() {

@@ -34,5 +34,12 @@ check('UTC as a string', mod.fmtTime(ts, 'time'), '00:00:00');
 // the Lists page: the status cell of a list (liststatus.cell) uses the same format
 mod.setTz(7200);
 check('lists page: updated at, router zone, 24 h', /Updated 2026-12-06 15:05\b/.test(text(mod.cell(true, { ok: true, at: ts + 13 * 3600 + 5 * 60 }))), true);
+// with the zone's name, a time before the change to winter time keeps its summer offset (Europe/Kyiv: +3 until 2026-10-25 01:00 UTC)
+mod.setTz(7200, 'Europe/Kyiv');
+check('zone name: winter time now', mod.fmtTime(ts, 'datetime'), '2026-12-06 02:00:00');
+check('zone name: summer time in October', mod.fmtTime(Date.UTC(2026, 9, 20, 12, 0, 0) / 1000, 'datetime'), '2026-10-20 15:00:00');
+check('zone name: the hour after the change', mod.fmtTime(Date.UTC(2026, 9, 25, 1, 30, 0) / 1000, 'time'), '03:30:00');
+mod.setTz(7200, 'No/Such_Zone');
+check('an unknown zone name keeps the last good one', mod.fmtTime(Date.UTC(2026, 9, 20, 12, 0, 0) / 1000, 'hm'), '15:00');
 console.log((fails ? 'FAIL ' + fails : 'PASS ' + (n - fails)) + '/' + n);
 process.exit(fails ? 1 : 0);

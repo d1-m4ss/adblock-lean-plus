@@ -9,7 +9,7 @@
 'require view.adblock-lean.names as listnames';
 'require view.adblock-lean.liststatus as liststatus';
 
-var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
+var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
 var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscriptions', params: [ 'text' ], expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text', 'dry_run' ], expect: { '': {} } });

@@ -278,23 +278,30 @@ rec_files() {
 	[ -f "${D}/r.cur" ] && echo "${D}/r.cur"
 	ls -r "${D}"/seg/* 2>/dev/null
 }
-# page <all|blocked|allowed> <n> [search]: 50 records, newest first, as
+# page <all|blocked|allowed> <n> [search] [since]: 50 records, newest first, as
 #   epoch TAB client TAB client name (- if none) TAB type TAB result TAB name
-# then "more 0|1" (are there older matches). search: part of the name, the client address or the client name
+# then "span <oldest record> <records kept>" (what time the whole log covers) and "more 0|1" (are there older matches).
+# search: part of the name, the client address or the client name; since: only records from that time (epoch) on
 page() {
-	local f="$1" p="$2" q="$3" files
+	local f="$1" p="$2" q="$3" s="${4:-0}" files oldest span
 	case "${f}" in all|blocked|allowed) ;; *) die "filter: all, blocked or allowed" ;; esac
 	case "${p}" in ''|*[!0-9]*) die "page: a number" ;; esac
 	case "${q}" in *[!A-Za-z0-9._:-]*) die "search: letters, digits and . _ : - only" ;; esac
+	case "${s}" in *[!0-9]*) die "since: a number" ;; esac
 	files="$(rec_files)"
 	[ -n "${files}" ] || { echo "more 0"; return 0; }
+	# the oldest record: the first line of the last (oldest) file
 	# shellcheck disable=SC2086
-	${AWK} -F '\t' -v f="${f}" -v p="${p}" -v q="${q}" -v rows="${ROWS}" -v L="${LEASES}" '
+	for oldest in ${files}; do :; done
+	# shellcheck disable=SC2086
+	span="span $(head -n1 "${oldest}" | cut -f1) $(cat ${files} | wc -l)"
+	# shellcheck disable=SC2086
+	${AWK} -F '\t' -v f="${f}" -v p="${p}" -v q="${q}" -v s="${s}" -v sp="${span}" -v rows="${ROWS}" -v L="${LEASES}" '
 		BEGIN { while ((getline l < L) > 0) { split(l, a, " "); if (a[4] != "*") host[a[3]] = a[4] }
 			q = tolower(q); from = p * rows; to = from + rows }
 		# each file is read oldest first: its matches are printed backwards when the next file starts
 		FNR == 1 && NR > 1 { flush(); if (done) exit }
-		(f == "all" || (f == "blocked" ? $4 == "b" : $4 != "b")) &&
+		$1 >= s + 0 && (f == "all" || (f == "blocked" ? $4 == "b" : $4 != "b")) &&
 			(q == "" || index(tolower($5), q) || index($2, q) || index(tolower(host[$2]), q)) { buf[n++] = $0 }
 		function flush(   i, a) {
 			for (i = n - 1; i >= 0 && !done; i--) {
@@ -303,7 +310,7 @@ page() {
 			}
 			n = 0
 		}
-		END { if (!done) flush(); print "more " (done ? 1 : 0) }' ${files}
+		END { if (!done) flush(); if (sp ~ /^span [0-9]+ [0-9]+$/) print sp; print "more " (done ? 1 : 0) }' ${files}
 }
 # summary: the last 24 hours, for the LuCI pages; one item per line:
 #   hour <epoch> <total> <blocked> <cached> <forwarded>      (also the current hour)
@@ -370,9 +377,9 @@ if native; then
 		boot|unload) native_cleanup ;; # a collector from before the engine: its query log goes off
 		run) native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1 & sleep 30 ;; # no collector (the service ends itself)
 		once|idle) : ;;
-		page) ctl page "$2" "$3" ${4:+"$4"} ;;
+		page) ctl page "$2" "$3" ${5:+"since=$5"} ${4:+"$4"} ;;
 		summary) ctl summary ;;
-		*) echo "usage: abl-stats.sh status | on counts|log | off | page all|blocked|allowed <n> [search] | summary"; exit 1 ;;
+		*) echo "usage: abl-stats.sh status | on counts|log | off | page all|blocked|allowed <n> [search] [since] | summary"; exit 1 ;;
 	esac
 	exit $?
 fi
@@ -386,7 +393,7 @@ case "$1" in
 	idle) mkdir -p "${D}"; not_collecting ;; # what the collector does while not collecting (tests)
 	boot) boot ;;
 	unload) unload ;;
-	page) page "$2" "$3" "$4" ;;
+	page) page "$2" "$3" "$4" "$5" ;;
 	summary) touch_lat; summary ;;
-	*) echo "usage: abl-stats.sh status | on counts|log | off | run | boot | unload | page all|blocked|allowed <n> [search] | summary"; exit 1 ;;
+	*) echo "usage: abl-stats.sh status | on counts|log | off | run | boot | unload | page all|blocked|allowed <n> [search] [since] | summary"; exit 1 ;;
 esac

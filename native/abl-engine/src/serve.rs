@@ -902,10 +902,24 @@ fn control_reply(st: &State, line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.as_slice() {
         ["summary"] => stats.summary(now_secs(), &host),
-        ["page", f, n] | ["page", f, n, _] => match n.parse::<usize>() {
-            Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
-            Err(_) => "ERROR: page: a number\n".into(),
-        },
+        // page <filter> <n> [since=<epoch>] [search] (a search has no '=')
+        ["page", f, n, rest @ ..] if rest.len() <= 2 => {
+            let mut since = 0u64;
+            let mut search = "";
+            for x in rest {
+                match x.strip_prefix("since=") {
+                    Some(v) => match v.parse() {
+                        Ok(v) => since = v,
+                        Err(_) => return "ERROR: since: a number\n".into(),
+                    },
+                    None => search = x,
+                }
+            }
+            match n.parse::<usize>() {
+                Ok(n) => stats.page_since(f, n, search, since, &host).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
+                Err(_) => "ERROR: page: a number\n".into(),
+            }
+        }
         ["status"] => {
             let (bytes, since, _) = stats.usage();
             let keys = st.idx.read().ok().and_then(|g| g.as_ref().map(|i| i.keys.len())).unwrap_or(0);
@@ -1326,6 +1340,11 @@ mod tests {
         let p = control_reply(&st, "page blocked 0");
         assert!(p.contains("\t10.0.0.5\tlaptop\tA\tb\twww.blocked.example\t-\n") && p.ends_with("more 0\n"), "{}", p);
         assert!(control_reply(&st, "page all x").starts_with("ERROR"));
+        // a time window: since= in any place after the page number, a search beside it
+        assert!(control_reply(&st, "page blocked 0 since=1 blocked").contains("www.blocked.example"));
+        assert!(control_reply(&st, "page blocked 0 blocked since=1").contains("www.blocked.example"));
+        assert!(!control_reply(&st, "page blocked 0 since=99999999999").contains("www.blocked.example"));
+        assert!(control_reply(&st, "page all 0 since=x").starts_with("ERROR"));
         assert!(control_reply(&st, "status").contains("blocked=1"));
     }
 
