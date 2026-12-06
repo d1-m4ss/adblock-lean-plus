@@ -39,9 +39,9 @@ function when(ts, now) {
 // big number first (the share), the count small under it; rgb: the colour of the query log rows of the same kind
 function tile(label, value, sub, rgb) {
 	var bg = rgb ? 'background:rgba(' + rgb + ',.10);box-shadow:inset 3px 0 0 rgb(' + rgb + ');' : '';
-	return E('div', { 'style': bg + 'flex:1;min-width:7.5em;padding:.6em .8em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
+	return E('div', { 'style': bg + 'padding:.5em .7em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
 		E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(label) ]),
-		E('div', { 'style': 'font-size:170%;font-weight:bold;line-height:1.2' }, [ T(value) ]),
+		E('div', { 'style': 'font-size:150%;font-weight:bold;line-height:1.2' }, [ T(value) ]),
 		sub ? E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(sub) ]) : ''
 	]);
 }
@@ -210,13 +210,13 @@ return view.extend({
 		var up = st.upstream || [], used = up.filter(function(u) { return u[2] > 0; });
 		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
 		return E([], [
-			E('div', { 'style': 'display:flex;gap:.6em;flex-wrap:wrap;margin-bottom:1em' }, [
+			E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(8em,1fr));gap:.6em;margin-bottom:1em' }, [
 				tile(_('Queries'), fmtInt(tot), _('last 24 hours')),
 				tile(_('Blocked'), pct(blk, tot), _('%s queries').format(fmtInt(blk)), '229,83,75'),
 				tile(_('Allowed'), pct(tot - blk, tot), _('%s queries').format(fmtInt(tot - blk)), '91,141,239'),
 				tile(_('From cache'), pct(cac, tot), _('%s queries').format(fmtInt(cac)), '58,154,91'),
-				st.local_us != null ? tile(_('Local answer'), st.local_us < 1000 ? st.local_us + ' µs' : (st.local_us / 1000).toFixed(1) + ' ms', _('blocked and cached answers')) : '',
-				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of the DoH/DNS servers'))
+				st.local_us != null ? tile(_('Local answer'), st.local_us < 1000 ? st.local_us + ' µs' : (st.local_us / 1000).toFixed(1) + ' ms', _('block and cache')) : '',
+				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of DoH servers'))
 			]),
 			E('h4', {}, _('Queries per hour')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(peak ? _('One bar is one hour; the last bar is the current hour so far. Busiest hour: %s queries at %s.').format(fmtInt(peak.total), hhmm(peak.ts)) : _('One bar is one hour; the last bar is the current hour so far.')) ]),
