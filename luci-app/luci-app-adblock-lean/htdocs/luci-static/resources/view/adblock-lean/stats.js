@@ -140,7 +140,7 @@ function table(head, rows, empty, tints) {
 	return E('table', { 'class': 'table' }, [
 		E('tr', { 'class': 'tr table-titles' }, head.map(function(h) { return E('th', { 'class': 'th' }, [ T(h) ]); }))
 	].concat(rows.length ? rows.map(function(r, i) {
-		return E('tr', { 'class': 'tr', 'style': tints && tints[i] || null }, r.map(function(c) { return E('td', { 'class': 'td' }, [ typeof c === 'object' ? c : T(c) ]); }));
+		return E('tr', { 'class': 'tr', 'style': tints && tints[i] || null }, r.map(function(c) { return E('td', { 'class': 'td', 'style': 'overflow-wrap:anywhere' }, [ typeof c === 'object' ? c : T(c) ]); }));
 	}) : [ E('tr', { 'class': 'tr placeholder' }, [ E('td', { 'class': 'td', 'colspan': head.length }, [ E('em', {}, [ T(empty) ]) ]) ]) ]));
 }
 
@@ -188,24 +188,26 @@ return view.extend({
 			if (h[1] > 0 && (!peak || h[1] > peak.total)) peak = { ts: t, total: h[1] };
 			slots.push({ ts: t, parts: [ [ h[2], C_BLOCKED ], [ h[3], C_CACHE ], [ Math.max(0, h[1] - h[2] - h[3]), C_ALLOWED ] ],
 				title: '%s–%s: %s %s — %s %s (%s), %s %s, %s %s'.format(hhmm(t), hhmm(t + 3600), fmtInt(h[1]), _('queries'),
-					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('from cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), _('forwarded')) });
+					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('from cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), st.native_stats ? _('forwarded') : _('other allowed')) });
 			lslots.push({ ts: t, value: lat[t] != null ? lat[t] : null, title: '%s–%s: %s'.format(hhmm(t), hhmm(t + 3600), lat[t] != null ? lat[t] + ' ms' : _('no data')) });
 		}
 		// one line per upstream server when the filter keeps them (hourly mean of each), else the single mean line
 		var names = [], ser = {};
-		(st.upstream_series || []).forEach(function(r) { if (names.indexOf(r[0]) < 0) names.push(r[0]); (ser[r[0]] = ser[r[0]] || {})[r[1]] = r[2]; });
-		var label = {}, lastms = {};
-		(st.upstream || []).forEach(function(u) { label[u[0]] = u[4] || u[0]; lastms[u[0]] = u[1]; });
+		(st.upstream_series || []).forEach(function(r) { if (names.indexOf(r[0]) < 0) names.push(r[0]); (ser[r[0]] = ser[r[0]] || {})[r[1]] = r[2] > 0 || r[3] > 0 ? [ r[2], r[3] || 0 ] : null; });
+		var label = {}, lastms = {}, order = [];
+		(st.upstream || []).forEach(function(u) { label[u[0]] = u[4] || u[0]; lastms[u[0]] = u[1]; order.push(u[0]); });
+		names.forEach(function(n) { if (order.indexOf(n) < 0) order.push(n); });
+		var colour = function(n) { return C_UP[order.indexOf(n) % C_UP.length]; };
 		var hid = this.hidden = this.hidden || {}, shown = names.filter(function(n) { return !hid[n]; });
 		var mslots = [];
 		if (names.length) for (var t2 = h0 - 23 * 3600; t2 <= h0; t2 += 3600) {
-			mslots.push({ ts: t2, values: shown.map(function(n) { return ser[n][t2] != null ? ser[n][t2] : null; }),
-				title: hhmm(t2) + '–' + hhmm(t2 + 3600) + ': ' + (shown.length ? shown.map(function(n) { return '%s %s'.format(label[n] || n, ser[n][t2] != null ? ser[n][t2] + ' ms' : '–'); }).join(', ') : _('no data')) });
+			mslots.push({ ts: t2, values: shown.map(function(n) { return ser[n][t2] && ser[n][t2][0] > 0 ? ser[n][t2][0] : null; }),
+				title: hhmm(t2) + '–' + hhmm(t2 + 3600) + ': ' + (shown.length ? shown.map(function(n) { var v = ser[n][t2]; return '%s %s%s'.format(label[n] || n, v && v[0] > 0 ? v[0] + ' ms' : '–', v && v[1] ? ' (' + v[1] + ' ' + _('failed') + ')' : ''); }).join(', ') : _('no data')) });
 		}
 		var self = this, upLegend = names.length ? E('div', { 'style': 'font-size:85%;margin:.2em 0 .3em 0' }, names.map(function(n, k) {
 			return E('a', { 'href': '#', 'title': _('Click to show or hide this server'), 'style': 'margin-right:1em;text-decoration:none;color:inherit;white-space:nowrap;opacity:' + (hid[n] ? .4 : 1),
 				'click': function(ev) { ev.preventDefault(); hid[n] = !hid[n]; dom.content(document.getElementById('abl-stats-day'), self.renderDay(st)); } },
-				[ E('span', { 'style': 'color:' + C_UP[k % C_UP.length] }, '■ '), T('%s: %s'.format(label[n] || n, lastms[n] != null ? lastms[n] + ' ms' : '–')) ]);
+				[ E('span', { 'style': 'color:' + colour(n) }, '■ '), T('%s: %s'.format(label[n] || n, lastms[n] != null ? lastms[n] + ' ms' : '–')) ]);
 		})) : '';
 		var up = st.upstream || [], used = up.filter(function(u) { return u[2] > 0; });
 		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
@@ -215,17 +217,17 @@ return view.extend({
 				tile(_('Blocked'), pct(blk, tot), _('%s queries').format(fmtInt(blk)), '229,83,75'),
 				tile(_('Allowed'), pct(tot - blk, tot), _('%s queries').format(fmtInt(tot - blk)), '91,141,239'),
 				tile(_('From cache'), pct(cac, tot), _('%s queries').format(fmtInt(cac)), '58,154,91'),
-				st.local_us != null ? tile(_('Local answer'), st.local_us < 1000 ? st.local_us + ' µs' : (st.local_us / 1000).toFixed(1) + ' ms', _('block and cache')) : '',
+				st.local_us != null ? tile(_('Local answer'), st.local_us < 1000 ? st.local_us + ' µs' : (st.local_us / 1000).toFixed(1) + ' ms', _('filter\'s own time')) : '',
 				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of DoH servers'))
 			]),
 			E('h4', {}, _('Queries per hour')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(peak ? _('One bar is one hour; the last bar is the current hour so far. Busiest hour: %s queries at %s.').format(fmtInt(peak.total), hhmm(peak.ts)) : _('One bar is one hour; the last bar is the current hour so far.')) ]),
-			legend([ [ C_ALLOWED, _('forwarded') ], [ C_CACHE, _('from cache') ], [ C_BLOCKED, _('blocked') ] ]),
+			legend([ [ C_ALLOWED, st.native_stats ? _('forwarded') : _('other allowed') ], [ C_CACHE, _('from cache') ], [ C_BLOCKED, _('blocked') ] ]),
 			chart(slots, 'bars', _('queries')),
 			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]),
 			names.length ? upLegend : '',
-			names.length ? chart(mslots, 'lines', 'ms', shown.map(function(n) { return C_UP[names.indexOf(n) % C_UP.length]; })) : chart(lslots, 'line', 'ms'),
+			names.length ? chart(mslots, 'lines', 'ms', shown.map(colour)) : chart(lslots, 'line', 'ms'),
 			names.length ? '' : used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
 			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
@@ -239,6 +241,7 @@ return view.extend({
 		if (st.mode !== 'log') return T(text);
 		return E('a', { 'href': '#', 'title': _('Show in the query log'), 'click': function(ev) {
 			ev.preventDefault();
+			clearTimeout(self.timer);
 			self.search = search; self.filter = filter || 'all'; self.page = 0;
 			var i = document.getElementById('abl-qsearch'), f = document.getElementById('abl-qfilter');
 			if (i) i.value = search;
@@ -312,7 +315,9 @@ return view.extend({
 
 	loadLog: function() {
 		var self = this;
+		var id = this.seq = (this.seq || 0) + 1; // only the newest request may draw: a slow older answer must not overwrite it
 		return callQuerylog(this.filter, this.page, this.search).then(function(q) {
+			if (id !== self.seq) return;
 			dom.content(document.getElementById('abl-qlog'), self.renderLog(q, Math.floor(Date.now() / 1000)));
 		});
 	},
@@ -325,7 +330,7 @@ return view.extend({
 		var timer = null;
 		var run = function(v) { self.search = v.trim(); self.page = 0; return self.loadLog(); };
 		var search = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'abl-qsearch', 'placeholder': _('name, device or address'), 'value': this.search,
-			'input': function(ev) { var v = ev.target.value; clearTimeout(timer); timer = setTimeout(function() { run(v); }, 300); },
+			'input': function(ev) { var v = ev.target.value; clearTimeout(timer); timer = self.timer = setTimeout(function() { run(v); }, 300); },
 			'keydown': function(ev) { if (ev.key === 'Enter') { clearTimeout(timer); return run(ev.target.value); } } });
 		var filter = E('select', { 'class': 'cbi-input-select', 'id': 'abl-qfilter', 'change': function(ev) { self.filter = ev.target.value; self.page = 0; return self.loadLog(); } },
 			[ [ 'all', _('All') ], [ 'blocked', _('Blocked') ], [ 'allowed', _('Allowed') ] ].map(function(o) {

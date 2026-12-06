@@ -66,7 +66,7 @@ struct Inner {
     log: bool,
     ups: Vec<(String, Up)>,
     up_hist: VecDeque<(u64, u64)>, // (hour, mean ms) of all upstreams
-    up_h: Vec<VecDeque<(u64, u64, u64)>>, // per upstream: (hour, sum of ms, number of answers)
+    up_h: Vec<VecDeque<(u64, u64, u64, u64)>>, // per upstream: (hour, sum of ms, number of answers, failed attempts)
 }
 
 pub struct Stats(Mutex<Inner>);
@@ -185,18 +185,21 @@ impl Stats {
     /// the answer time of an upstream (ms, 0 = failed attempt)
     pub fn upstream(&self, idx: usize, ms: Option<u64>, now: u64) {
         let Ok(mut s) = self.0.lock() else { return };
-        if let (Some(m), Some(v)) = (ms, s.up_h.get_mut(idx)) {
+        if let Some(v) = s.up_h.get_mut(idx) {
             let h = now / 3600 * 3600;
-            match v.back_mut() {
-                Some(l) if l.0 == h => {
-                    l.1 += m;
-                    l.2 += 1;
+            if v.back().map_or(true, |l| l.0 != h) {
+                v.push_back((h, 0, 0, 0));
+                while v.len() > HOURS {
+                    v.pop_front();
                 }
-                _ => {
-                    v.push_back((h, m, 1));
-                    while v.len() > HOURS {
-                        v.pop_front();
+            }
+            if let Some(l) = v.back_mut() {
+                match ms {
+                    Some(m) => {
+                        l.1 += m;
+                        l.2 += 1;
                     }
+                    None => l.3 += 1,
                 }
             }
         }
@@ -278,8 +281,9 @@ impl Stats {
         }
         // the hourly mean of each upstream (the line above is all of them together)
         for ((name, _), v) in s.ups.iter().zip(s.up_h.iter()) {
-            for (h, sum, n) in v.iter().filter(|(h, _, n)| *h >= since && *n > 0) {
-                out += &format!("upstream_hourly {} {} {}\n", name, h, (sum + n / 2) / n);
+            // mean answer time (0 when every attempt of the hour failed) and the failed attempts
+            for (h, sum, n, f) in v.iter().filter(|(h, _, n, f)| *h >= since && (*n > 0 || *f > 0)) {
+                out += &format!("upstream_hourly {} {} {} {}\n", name, h, if *n > 0 { (sum + n / 2) / n } else { 0 }, f);
             }
         }
         if ln > 0 {
@@ -395,7 +399,7 @@ mod tests {
         assert!(l.contains(&"top_client 6 10.0.0.5 laptop"));
         assert!(l.contains(&"top_client 1 10.0.0.6 -"));
         assert!(l.iter().any(|x| x.starts_with("upstream 127.0.0.1#5053 ")));
-        assert!(l.contains(&format!("upstream_hourly 127.0.0.1#5053 {} 26", t0 + 3600).as_str()));
+        assert!(l.contains(&format!("upstream_hourly 127.0.0.1#5053 {} 26 1", t0 + 3600).as_str()));
         assert!(l.contains(&"local_us 200 2"));
         assert!(l.contains(&"upstream_age 90"));
         assert!(l.iter().any(|x| x.starts_with("upstream_hour ")));
