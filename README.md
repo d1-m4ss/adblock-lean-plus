@@ -487,6 +487,26 @@ Encrypted DNS inside apps and browsers (DoH/DoT) can not be redirected; the
 [switch above](#blocking-encrypted-dns-bypass-switch) blocks the names of public DoH servers and port 853, so most
 browsers fall back to the router.
 
+## 🦀 Native engine (experimental, Flint 2 only)
+
+By default dnsmasq holds the whole block list in RAM (~100 MB for 1.3 million names). `engine="native"` replaces that with a
+small Rust filter, `abl-engine` (`aarch64`, built for the GL-MT6000 Flint 2): dnsmasq → filter (`127.0.0.1:5359`: block
+index of 8 bytes per name, cache, upstream choice, statistics) → DoH proxies. dnsmasq then only gets a tiny file.
+
+- **Install the binary:** `sh install.sh --native` (from a release, SHA256 checked) or `--native-file PATH`. Nothing about DNS
+  changes yet: set `engine="native"` in `/etc/adblock-lean/global.conf` and apply the DNS change with
+  `sh /usr/lib/adblock-lean/abl-native-uci.sh apply` (it moves dnsmasq's upstream `server` list to the filter; try it
+  inside a rollback window, see the guarded wrapper of your workflow).
+- **Allowed only when:** one blockset, one dnsmasq instance, `noresolv=1`, `https-dns-proxy.dnsmasq_config_update` empty or `-`,
+  no other common `server` entries. Otherwise the engine stays `dnsmasq` and says why.
+- **Statistics** (LuCI pages, query log) come from the filter instead of the collector.
+- **Stop / Pause** make the filter forward everything; **Start / Resume** bring blocking back.
+- **Back to dnsmasq:** `sh /usr/lib/adblock-lean/abl-native-uci.sh revert` (also done by `disable`, `uninstall` and, with no
+  binary after a sysupgrade, at boot), then set `engine="dnsmasq"`.
+- **If the filter does not start** DNS is closed (SERVFAIL), not open: procd restarts it; see the system log (`abl-engine`).
+- `max_blockset_size_KB` does not apply to the native engine (the index is ~8 bytes per name).
+- The filter runs as its own user `abl-engine`; its control socket is `/var/run/abl-engine/ctl.sock`.
+
 ## 🛠️ For maintainers
 
 - Code and changes: [`adblock-lean/`](adblock-lean/) ([FORK-NOTES](adblock-lean/FORK-NOTES.md)),
@@ -500,6 +520,8 @@ browsers fall back to the router.
 - Versions are release dates, `YYYY.MM.DD` (a second release on one day: `.2`), shown on the Overview page and by
   `service adblock-lean version`. `sh tools/release.sh` sets today's date, commits and tags `v<version>`; publish with
   `git push origin main v<version>`.
+- Native engine: `native/abl-engine` (Rust), built by `.github/workflows/native.yml` (`tools/native-build.sh`); a release carries
+  `abl-engine-aarch64-musl` and `SHA256SUMS`. The binary API (`abl-engine --api`) must match what the scripts need.
 - adblock-lean's own `update` command is disabled in this fork: it would replace the fork with the upstream version.
 - The `luci-app/` subtree's upstream package feed and `.apk` are not used: that build is for adblock-lean 0.8.x.
 
