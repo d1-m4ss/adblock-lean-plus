@@ -35,10 +35,12 @@ function when(ts, now) {
 	return now - ts < 86400 && new Date(now * 1000).getDate() === d.getDate() ? t : d.toLocaleDateString() + ' ' + t;
 }
 
-function tile(label, value, sub) {
-	return E('div', { 'style': 'flex:1;min-width:9em;padding:.6em .8em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
+// big number first (the share), the count small under it; rgb: the colour of the query log rows of the same kind
+function tile(label, value, sub, rgb) {
+	var bg = rgb ? 'background:rgba(' + rgb + ',.10);box-shadow:inset 3px 0 0 rgb(' + rgb + ');' : '';
+	return E('div', { 'style': bg + 'flex:1;min-width:9em;padding:.6em .8em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
 		E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(label) ]),
-		E('div', { 'style': 'font-size:150%;font-weight:bold' }, [ T(value) ]),
+		E('div', { 'style': 'font-size:170%;font-weight:bold;line-height:1.2' }, [ T(value) ]),
 		sub ? E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(sub) ]) : ''
 	]);
 }
@@ -178,9 +180,10 @@ return view.extend({
 		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
 		return E([], [
 			E('div', { 'style': 'display:flex;gap:.6em;flex-wrap:wrap;margin-bottom:1em' }, [
-				tile(_('Queries'), fmtInt(tot)),
-				tile(_('Blocked'), fmtInt(blk), pct(blk, tot)),
-				tile(_('From cache'), fmtInt(cac), pct(cac, tot)),
+				tile(_('Queries'), fmtInt(tot), _('last 24 hours')),
+				tile(_('Blocked'), pct(blk, tot), _('%s queries').format(fmtInt(blk)), '229,83,75'),
+				tile(_('Allowed'), pct(tot - blk, tot), _('%s queries').format(fmtInt(tot - blk)), '91,141,239'),
+				tile(_('From cache'), pct(cac, tot), _('%s queries').format(fmtInt(cac)), '58,154,91'),
 				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of the DoH/DNS servers'))
 			]),
 			E('h4', {}, _('Queries per hour')),
@@ -197,20 +200,37 @@ return view.extend({
 		]);
 	},
 
+	// a click on a name or device in the top lists sets the query log filter (only while the log is kept)
+	pick: function(st, text, search, filter) {
+		var self = this;
+		if (st.mode !== 'log') return T(text);
+		return E('a', { 'href': '#', 'title': _('Show in the query log'), 'click': function(ev) {
+			ev.preventDefault();
+			self.search = search; self.filter = filter || 'all'; self.page = 0;
+			var i = document.getElementById('abl-qsearch'), f = document.getElementById('abl-qfilter');
+			if (i) i.value = search;
+			if (f) f.value = self.filter;
+			var l = document.getElementById('abl-qlog');
+			if (l && l.scrollIntoView) l.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			return self.loadLog();
+		} }, [ T(text) ]);
+	},
+
 	renderTops: function(st) {
+		var self = this;
 		return E('div', { 'style': 'display:flex;gap:1.5em;flex-wrap:wrap' }, [
 			E('div', { 'style': 'flex:2;min-width:18em' }, [
 				E('h4', {}, _('Most blocked names')),
-				table([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ t[0], fmtInt(t[1]) ]; }), _('None yet'))
+				table([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'blocked'), fmtInt(t[1]) ]; }), _('None yet'))
 			]),
 			st.native_stats ? E('div', { 'style': 'flex:2;min-width:18em' }, [
 				E('h4', {}, _('Most requested names (allowed)')),
-				table([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ t[0], fmtInt(t[1]) ]; }), _('None yet'))
+				table([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'allowed'), fmtInt(t[1]) ]; }), _('None yet'))
 			]) : '',
 			E('div', { 'style': 'flex:1;min-width:14em' }, [
 				E('h4', {}, _('Busiest devices')),
 				table([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {
-					return [ t[1] ? E('span', { 'title': t[0] }, [ T(t[1]) ]) : t[0], fmtInt(t[2]) ];
+					return [ t[1] ? E('span', { 'title': t[0] }, [ self.pick(st, t[1], t[0]) ]) : self.pick(st, t[0], t[0]), fmtInt(t[2]) ];
 				}), _('None yet'))
 			])
 		]);
@@ -269,9 +289,12 @@ return view.extend({
 		if (st.available === false)
 			return E('p', {}, _('The statistics are not installed: update adblock-lean-plus.'));
 		var on = st.mode === 'counts' || st.mode === 'log';
-		var search = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': _('name, device or address'), 'value': this.search,
-			'keydown': function(ev) { if (ev.key === 'Enter') { self.search = ev.target.value.trim(); self.page = 0; return self.loadLog(); } } });
-		var filter = E('select', { 'class': 'cbi-input-select', 'change': function(ev) { self.filter = ev.target.value; self.page = 0; return self.loadLog(); } },
+		var timer = null;
+		var run = function(v) { self.search = v.trim(); self.page = 0; return self.loadLog(); };
+		var search = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'abl-qsearch', 'placeholder': _('name, device or address'), 'value': this.search,
+			'input': function(ev) { var v = ev.target.value; clearTimeout(timer); timer = setTimeout(function() { run(v); }, 300); },
+			'keydown': function(ev) { if (ev.key === 'Enter') { clearTimeout(timer); return run(ev.target.value); } } });
+		var filter = E('select', { 'class': 'cbi-input-select', 'id': 'abl-qfilter', 'change': function(ev) { self.filter = ev.target.value; self.page = 0; return self.loadLog(); } },
 			[ [ 'all', _('All') ], [ 'blocked', _('Blocked') ], [ 'allowed', _('Allowed') ] ].map(function(o) {
 				return E('option', { 'value': o[0], 'selected': self.filter === o[0] ? '' : null }, o[1]);
 			}));
@@ -283,7 +306,7 @@ return view.extend({
 				E('h3', {}, _('Query log')),
 				E('div', { 'style': 'display:flex;gap:.5em;flex-wrap:wrap;margin-bottom:.5em' }, [
 					filter, search,
-					E('button', { 'class': 'cbi-button', 'click': function() { self.search = search.value.trim(); self.page = 0; return self.loadLog(); } }, _('Search')),
+					E('button', { 'class': 'cbi-button', 'title': _('Clear the search'), 'click': function() { search.value = ''; clearTimeout(timer); return run(''); } }, '×'),
 					E('button', { 'class': 'cbi-button', 'click': function() { return self.loadLog(); } }, _('Refresh'))
 				]),
 				E('div', { 'id': 'abl-qlog' }, this.renderLog(q, st.now))
