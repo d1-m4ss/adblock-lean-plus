@@ -222,11 +222,16 @@ return view.extend({
 		if (lab && lab.children[1])
 			lab.replaceChild(E('span', { 'class': 'spinning' }, [ E('strong', {}, _('Working…')), ' ',
 				E('span', { 'style': 'opacity:.75' }, _('this takes about a minute')) ]), lab.children[1]);
-		this.dohShown = null;
+		// a poll that is under way must not draw the state from before the click: no redraw until the router answered
+		this.dohBusy = true;
+		var done = function() { self.dohBusy = false; self.dohShown = null; return self.refresh(); };
 		return callSetDoh(enable ? 1 : 0).then(function(r) {
 			if (!r.ok)
 				ui.addNotification(null, E('p', {}, document.createTextNode(r.error || _('Action failed'))), 'error');
-			return self.refresh();
+			return done();
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, document.createTextNode(e.message)), 'error');
+			return done();
 		});
 	},
 
@@ -726,7 +731,7 @@ return view.extend({
 			self.status = st;
 			// rebuild only on a change: a rebuild under the pointer would swallow the click on the switch
 			var doh = JSON.stringify(r[1]);
-			if (doh !== self.dohShown) {
+			if (doh !== self.dohShown && !self.dohBusy) {
 				self.dohShown = doh;
 				dom.content(document.getElementById('abl-doh-section'), self.renderDoh(r[1]));
 			}

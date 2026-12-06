@@ -359,8 +359,10 @@ native_cleanup() {
 native_restart() { # 1: previous content of the mode file ('' for none)
 	if ${ENGINE_INIT} restart >/dev/null 2>&1 && native_up; then return 0; fi
 	if [ -n "$1" ]; then printf '%s\n' "$1" > "${MODE_FILE}"; else rm -f "${MODE_FILE}"; fi
-	${ENGINE_INIT} restart >/dev/null 2>&1
-	die "the filter did not come back after the restart (see logread -e abl-engine); the previous setting is kept"
+	if ${ENGINE_INIT} restart >/dev/null 2>&1 && native_up; then
+		die "the filter did not come back with the new setting (see logread -e abl-engine); the previous setting is back"
+	fi
+	die "the filter is DOWN, also with the previous setting: DNS may not answer (see logread -e abl-engine; /etc/init.d/abl-engine restart)"
 }
 native_on() {
 	local was

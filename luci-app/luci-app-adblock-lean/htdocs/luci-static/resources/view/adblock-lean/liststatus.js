@@ -40,8 +40,9 @@ var tz = null, tzFmt = null, tzName = null;
 function setTz(sec, name) {
 	if (sec !== undefined && sec !== null && sec !== '' && isFinite(+sec))
 		tz = +sec;
+	// no name (an older backend, or a zone it does not pass on): the offset alone from now on
 	if (name === undefined)
-		return;
+		name = '';
 	// LuCI writes zone names with spaces (America/New York); the browser knows them with '_'
 	name = name ? String(name).replace(/ /g, '_') : '';
 	if (name === tzName)
@@ -91,7 +92,9 @@ function switchBox(attrs) {
 		var css = 'input[type=checkbox].abl-switch{-webkit-appearance:none!important;appearance:none!important;position:relative!important;' +
 			'flex:none;display:inline-block!important;width:2.8em!important;height:1.5em!important;min-width:0!important;margin:0!important;padding:0!important;' +
 			'border:0!important;border-radius:.75em!important;background:rgba(128,128,128,.45)!important;box-shadow:none!important;' +
-			'cursor:pointer;vertical-align:middle;transition:background .15s}' +
+			'cursor:pointer;vertical-align:middle;transition:background .15s;' +
+			// themes that hide or move plain checkboxes
+			'opacity:1!important;visibility:visible!important;top:auto!important;left:auto!important;transform:none!important;font-size:inherit!important}' +
 			'input[type=checkbox].abl-switch::before{display:none!important;content:none!important}' +
 			'input[type=checkbox].abl-switch::after{content:""!important;display:block!important;position:absolute!important;top:.2em!important;' +
 			'left:.2em!important;width:1.1em!important;height:1.1em!important;border-radius:50%!important;background:#fff!important;' +
@@ -100,7 +103,7 @@ function switchBox(attrs) {
 			'-webkit-mask:none!important;mask:none!important;background-image:none!important;opacity:1!important}' +
 			'input[type=checkbox].abl-switch:checked{background:#3a9a5b!important}' +
 			'input[type=checkbox].abl-switch:checked::after{left:1.5em!important}' +
-			'input[type=checkbox].abl-switch:disabled{opacity:.55;cursor:default}' +
+			'input[type=checkbox].abl-switch:disabled{opacity:.55!important;cursor:default}' +
 			'input[type=checkbox].abl-switch:focus-visible{outline:2px solid #5b8def;outline-offset:2px}';
 		document.head.appendChild(E('style', { 'id': 'abl-switch-css' }, css));
 	}

@@ -188,7 +188,7 @@ return view.extend({
 			});
 		};
 		// the main switch: off removes the collected data, so it asks first
-		var sw = liststatus.switchBox({ 'id': 'abl-stats-on', 'checked': on ? '' : null, 'disabled': busy ? '' : null, 'change': function(ev) {
+		var sw = liststatus.switchBox({ 'id': 'abl-stats-on', 'aria-label': _('Statistics'), 'checked': on ? '' : null, 'disabled': busy ? '' : null, 'change': function(ev) {
 			if (on && !confirm(_('Turn the statistics off? The data collected so far is deleted.'))) {
 				ev.target.checked = true;
 				return;
@@ -206,7 +206,7 @@ return view.extend({
 			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Switch it off and on again to restart.').format(st.stopped)) ]) : '',
 			E('div', { 'style': 'display:flex;gap:.7em;align-items:center' }, [
 				sw,
-				E('strong', {}, _('Statistics')),
+				E('label', { 'for': 'abl-stats-on', 'style': 'font-weight:bold;cursor:pointer' }, _('Statistics')),
 				busy ? E('span', { 'class': 'spinning' }, st.native_stats ? _('Applying: the filter restarts…') : _('Applying: dnsmasq restarts…'))
 					: E('span', { 'style': 'opacity:.75' }, on ? _('on') : _('off'))
 			]),
