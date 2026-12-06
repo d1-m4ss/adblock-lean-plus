@@ -17,12 +17,12 @@ jobs:
     name: unit tests and licences
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: cargo test
         working-directory: native/abl-engine
         run: cargo test --release --locked
       - name: cargo deny (licences, advisories, sources)
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           manifest-path: native/abl-engine/Cargo.toml
           command: check
@@ -32,10 +32,10 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build and check
         run: sh tools/native-build.sh dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: abl-engine
           path: dist/
@@ -49,7 +49,7 @@ jobs:
       matrix:
         openwrt: ['25.12.6', '24.10.8']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build the x86_64 engine (static, runs in the OpenWrt rootfs)
         working-directory: native/abl-engine
         run: |
@@ -67,7 +67,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: abl-engine
           path: dist

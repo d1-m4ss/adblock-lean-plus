@@ -14,6 +14,6 @@ jobs:
       matrix:
         openwrt: ['25.12.6', '24.10.8']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Syntax and tests with BusyBox
         run: docker run --rm -v "$PWD:/src:ro" "openwrt/rootfs:x86_64-${{ matrix.openwrt }}" /bin/sh /src/tools/ci.sh

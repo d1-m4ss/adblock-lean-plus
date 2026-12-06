@@ -11,6 +11,9 @@ var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats
 var callSetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'set_stats', params: [ 'mode' ], expect: { '': {} } });
 var callQuerylog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_querylog', params: [ 'filter', 'page', 'search' ], expect: { '': {} } });
 
+var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
+var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text' ], expect: { '': {} } });
+
 var C_ALLOWED = '#5b8def', C_BLOCKED = '#e5534b', C_TIME = '#8a8f98';
 var RESULT = {
 	b: [ C_BLOCKED, _('Blocked') ], c: [ '#3a9a5b', _('Cache') ], f: [ C_ALLOWED, _('Forwarded') ],
@@ -22,6 +25,11 @@ function T(v) { return document.createTextNode(v == null ? '' : String(v)); }
 function fmtInt(n) { return (+n || 0).toLocaleString(); }
 function pct(a, b) { return b ? (100 * a / b).toFixed(1) + ' %' : '-'; }
 function hhmm(ts) { var d = new Date(ts * 1000); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+// the data covers less than 24 hours after a start (they are kept in RAM only)
+function sinceNote(st) {
+	var s = +st.since || 0;
+	return s && st.now - s < 86000 ? E('p', { 'style': 'font-size:90%;opacity:.8' }, [ T(_('Data since %s (the statistics start again after a reboot or a restart of the filter).').format(when(s, st.now))) ]) : '';
+}
 function when(ts, now) {
 	var d = new Date(ts * 1000), t = d.toLocaleTimeString();
 	return now - ts < 86400 && new Date(now * 1000).getDate() === d.getDate() ? t : d.toLocaleDateString() + ' ' + t;
@@ -144,17 +152,37 @@ return view.extend({
 		]);
 	},
 
+	// a name from the log into the local allowlist (it was blocked) or blocklist (it was not); the lists are read at the next update
+	addLocal: function(kind, name) {
+		var self = this;
+		var msg = kind === 'allow' ? _('Add %s to the local allowlist? It (and its subdomains) will not be blocked after the next list update.')
+			: _('Add %s to the local blocklist? It will be blocked after the next list update.');
+		if (!confirm(msg.format(name))) return;
+		return callGetLocal(kind).then(function(r) {
+			if (r.error) throw new Error(r.error);
+			var lines = (r.text || '').split('\n').map(function(l) { return l.replace(/#.*/, '').trim(); });
+			if (lines.indexOf(name) >= 0) { ui.addNotification(null, E('p', {}, [ T(_('%s is in the list already.').format(name)) ]), 'info'); return; }
+			var text = (r.text || '').replace(/\s+$/, '') + (r.text ? '\n' : '') + name + '\n';
+			return callSetLocal(kind, text).then(function(w) {
+				if (w.ok === false || w.error) throw new Error(w.error || _('could not save'));
+				ui.addNotification(null, E('p', {}, [ T(_('%s added; run an update (Overview) to apply it.').format(name)) ]), 'info');
+			});
+		}).catch(function(e) { ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error'); });
+	},
+
 	renderLog: function(q, now) {
 		var self = this;
 		var rows = (q.rows || []).map(function(r) {
 			var res = RESULT[r[4]] || RESULT.o;
 			return [ when(r[0], now), r[2] ? E('span', { 'title': r[1] }, [ T(r[2]) ]) : r[1], r[5], r[3],
-				E('span', { 'style': 'color:' + res[0] + ';font-weight:' + (r[4] === 'b' ? 'bold' : 'normal') }, [ T(res[1]) ]) ];
+				E('span', { 'style': 'color:' + res[0] + ';font-weight:' + (r[4] === 'b' ? 'bold' : 'normal') }, [ T(res[1]) ]),
+				(r[4] === 'b' || r[4] === 'f' || r[4] === 'c') ? E('button', { 'class': 'cbi-button', 'style': 'padding:0 .5em',
+					'click': function() { return self.addLocal(r[4] === 'b' ? 'allow' : 'block', r[5]); } }, r[4] === 'b' ? _('Allow') : _('Block')) : '' ];
 		});
 		var go = function(p) { self.page = Math.max(0, p); return self.loadLog(); };
 		return E([], [
 			q.ok === false ? E('div', { 'class': 'alert-message warning' }, [ T(q.error) ]) : '',
-			table([ _('Time'), _('Device'), _('Name'), _('Type'), _('Result') ], rows,
+			table([ _('Time'), _('Device'), _('Name'), _('Type'), _('Result'), '' ], rows,
 				this.search || this.filter !== 'all' ? _('Nothing matches') : _('No queries yet')),
 			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;margin-top:.5em' }, [
 				E('button', { 'class': 'cbi-button', 'disabled': this.page > 0 ? null : '', 'click': function() { return go(self.page - 1); } }, '← ' + _('Newer')),
@@ -184,7 +212,7 @@ return view.extend({
 			}));
 		return E([], [
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Settings')), E('div', { 'id': 'abl-stats-settings' }, this.renderSettings(st)) ]),
-			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Last 24 hours')), E('div', { 'id': 'abl-stats-day' }, this.renderDay(st)) ]) : '',
+			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Last 24 hours')), sinceNote(st), E('div', { 'id': 'abl-stats-day' }, this.renderDay(st)) ]) : '',
 			on ? E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Top lists (24 hours, approximate)')), E('div', { 'id': 'abl-stats-tops' }, this.renderTops(st)) ]) : '',
 			st.mode === 'log' ? E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Query log')),
