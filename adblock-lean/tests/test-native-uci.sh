@@ -11,10 +11,10 @@ n=0 fails=0
 check() { n=$((n+1)); [ "${2}" = "${3}" ] && return 0; fails=$((fails+1)); printf 'FAIL %s\n  expected: %s\n  got:      %s\n' "${1}" "${3}" "${2}"; }
 mkdir -p "${T}/conf" "${T}/bin"
 printf '#!/bin/sh\n[ "$1" = --version ] && echo abl-engine-test\n' > "${T}/bin/engine"; chmod +x "${T}/bin/engine"
-run() { ABL_UCI_CONFDIR="${T}/conf" ABL_UCI_PRIV="${T}/priv" ABL_ENGINE_UPSTREAMS="${T}/ups" ABL_ENGINE_UCI_SAVED="${T}/saved" ABL_ENGINE_BIN="${T}/bin/engine" sh "${S}" "${1}" 2>&1; }
+run() { ABL_UCI_CONFDIR="${T}/conf" ABL_UCI_PRIV="${T}/priv" ABL_ENGINE_UPSTREAMS="${T}/ups" ABL_ENGINE_UCI_SAVED="${T}/saved" ABL_ENGINE_CS_SAVED="${T}/cs" ABL_ENGINE_BIN="${T}/bin/engine" sh "${S}" "${1}" 2>&1; }
 servers() { uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].server; }
 fresh() { # 1: servers (space separated), 2: noresolv
-	rm -rf "${T}/priv" "${T}/ups" "${T}/saved"
+	rm -rf "${T}/priv" "${T}/ups" "${T}/saved" "${T}/cs"
 	printf "config dnsmasq\n\toption noresolv '%s'\n\toption cachesize '1000'\n" "${2:-1}" > "${T}/conf/dhcp"
 	for s in ${1}; do printf "\tlist server '%s'\n" "${s}" >> "${T}/conf/dhcp"; done
 	printf "config dhcp 'lan'\n\toption interface 'lan'\n" >> "${T}/conf/dhcp"
@@ -25,11 +25,13 @@ check "status before" "$(run status)" "not applied"
 check "apply" "$(run apply)" "applied"
 check "servers after apply" "$(servers)" "/lan.example/10.0.0.1 127.0.0.1#5359"
 check "upstreams file" "$(tr '\n' ' ' < "${T}/ups")" "127.0.0.1:5053 127.0.0.1:5054 127.0.0.1:5055 "
-check "other options kept" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize) $(uci -c "${T}/conf" -q get dhcp.lan.interface)" "1000 lan"
+check "other options kept" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize) $(uci -c "${T}/conf" -q get dhcp.lan.interface)" "0 lan"
+check "old cachesize saved" "$(cat "${T}/cs")" "1000"
 check "status after" "$(run status)" "applied"
 check "apply again is a no-op" "$(run apply)" "already applied"
 check "revert" "$(run revert)" "reverted"
 check "servers after revert (the domain server stays, the proxies are back)" "$(servers)" "/lan.example/10.0.0.1 127.0.0.1#5053 127.0.0.1#5054 127.0.0.1#5055"
+check "cachesize back after revert" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize)" "1000"
 check "saved file removed" "$([ -e "${T}/saved" ] && echo left || echo gone)" "gone"
 check "revert again is a no-op" "$(run revert)" "not applied"
 # refusals: nothing changes

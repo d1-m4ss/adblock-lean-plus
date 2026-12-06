@@ -13,6 +13,7 @@ CONFDIR="${ABL_UCI_CONFDIR:-/etc/config}"
 PRIV="${ABL_UCI_PRIV:-/tmp/.abl-uci-conf}"
 UPS="${ABL_ENGINE_UPSTREAMS:-/etc/adblock-lean/upstreams.conf}"
 SAVED="${ABL_ENGINE_UCI_SAVED:-/etc/adblock-lean/uci-servers.saved}"
+CSAVED="${ABL_ENGINE_CS_SAVED:-${SAVED%/*}/cachesize.saved}" # dnsmasq cachesize as it was ("-": not set); the filter has the cache
 BIN="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
 R() { uci -c "${CONFDIR}" "$@"; }   # reads of the live configuration
 P() { uci -c "${PRIV}" "$@"; }      # the private copy
@@ -55,6 +56,10 @@ apply)
 	# the list as it was, for revert and the ... filter's upstreams
 	printf '%s\n' ${gen} > "${SAVED}.tmp" && mv -f "${SAVED}.tmp" "${SAVED}" || die "can not write ${SAVED}"
 	for s in ${gen}; do printf '%s\n' "${s}" | sed 's/#/:/'; done > "${UPS}.tmp" && mv -f "${UPS}.tmp" "${UPS}" || die "can not write ${UPS}"
+	# dnsmasq keeps no cache of its own: the filter has one, and an answer cached before a list update must not outlive it
+	cs="$(P -q get abldhcp.@dnsmasq[0].cachesize)"
+	printf '%s\n' "${cs:--}" > "${CSAVED}.tmp" && mv -f "${CSAVED}.tmp" "${CSAVED}" || die "can not write ${CSAVED}"
+	P set abldhcp.@dnsmasq[0].cachesize=0 || die "can not set cachesize"
 	# shellcheck disable=SC2046
 	set_list $(domain_specific) "${FILTER}"
 	# the filter starts at boot, before dnsmasq
@@ -64,9 +69,13 @@ apply)
 revert)
 	[ "$(general)" = "${FILTER}" ] || { echo "not applied"; exit 0; }
 	[ -s "${SAVED}" ] || die "no saved server list (${SAVED}): can not revert"
+	if [ -s "${CSAVED}" ]; then
+		cs="$(cat "${CSAVED}")"
+		if [ "${cs}" = - ]; then P -q delete abldhcp.@dnsmasq[0].cachesize; else P set "abldhcp.@dnsmasq[0].cachesize=${cs}"; fi
+	fi
 	# shellcheck disable=SC2046
 	set_list $(domain_specific) $(cat "${SAVED}")
-	rm -f "${SAVED}"
+	rm -f "${SAVED}" "${CSAVED}"
 	echo reverted
 	;;
 *) die "usage: $0 apply|revert|status" ;;

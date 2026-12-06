@@ -285,7 +285,8 @@ if [ "$blocker" = 1 ]; then
 		/etc/init.d/abl-engine stop >/dev/null 2>&1; /etc/init.d/abl-engine disable >/dev/null 2>&1
 		rm -f /etc/init.d/abl-engine /usr/libexec/adblock-lean/abl-engine /etc/rc.d/S18abl-engine
 		rmdir /usr/libexec/adblock-lean 2>/dev/null
-		rm -rf /var/run/abl-engine
+		rm -rf /var/run/abl-engine /var/run/abl-engine-idx /etc/adblock-lean/cachesize.saved
+		sed -i '/^abl-engine:/d' /etc/passwd /etc/group 2>/dev/null
 		say "  native engine removed"
 	fi
 	if [ -e "$SVC" ] || [ -d /usr/lib/adblock-lean ]; then

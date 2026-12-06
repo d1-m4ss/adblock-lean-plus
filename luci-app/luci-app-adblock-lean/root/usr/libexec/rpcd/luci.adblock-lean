@@ -299,7 +299,7 @@ rss_of() {
 
 # memory of the DNS processes, the blocklist file and free space; sizes in kB. $1: active blockset file or empty
 json_resources() {
-	local size=0 flash=0 overlay
+	local size=0 flash=0 overlay idx
 	if [ -n "$1" ]; then
 		size=$(ls -ln "$1" 2>/dev/null | awk '{ print int(($5 + 1023) / 1024) }')
 		case "$1" in /tmp/*|/var/*) ;; *) flash=1 ;; esac
@@ -309,6 +309,14 @@ json_resources() {
 	json_add_int mem_available "$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)"
 	json_add_int dnsmasq_rss "$(rss_of dnsmasq)"
 	json_add_int doh_rss "$(rss_of https-dns-proxy)"
+	# native engine: the filter holds the block list (index of 8 bytes per name, on flash or in RAM like the blockset file)
+	json_add_int engine_rss "$(rss_of abl-engine)"
+	idx=$(cat /etc/adblock-lean/native-index 2>/dev/null)
+	if [ -n "$idx" ] && [ -f "$idx" ] && [ "$(rss_of abl-engine)" != 0 ]; then
+		size=$(ls -ln "$idx" 2>/dev/null | awk '{ print int(($5 + 1023) / 1024) }')
+		flash=0; case "$idx" in /tmp/*|/var/*) ;; *) flash=1 ;; esac
+		json_add_boolean native_index 1
+	fi
 	json_add_int blockset_size "${size:-0}"
 	json_add_boolean blockset_on_flash "$flash"
 	overlay=$(df -Pk /overlay 2>/dev/null | awk 'NR == 2 { print $2, $4 }')

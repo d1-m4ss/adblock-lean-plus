@@ -541,8 +541,8 @@ install_native() {
 	else
 		base="https://github.com/d1-m4ss/adblock-lean-plus/releases/download/v$ver"
 		say "  downloading abl-engine-aarch64-musl of version $ver"
-		( cd /tmp && rm -f ablp-SHA256SUMS && wget -q -T 60 -O ablp-SHA256SUMS "$base/SHA256SUMS" ) || { ndie "can not download $base/SHA256SUMS (no release for this version?); a local file: --native-file PATH"; return 1; }
-		want=$(awk '$2 == "abl-engine-aarch64-musl" || $2 == "*abl-engine-aarch64-musl" { print $1; exit }' /tmp/ablp-SHA256SUMS); rm -f /tmp/ablp-SHA256SUMS
+		sums=$(mktemp /tmp/ablp-sums.XXXXXX) && wget -q -T 60 -O "$sums" "$base/SHA256SUMS" || { rm -f "$sums"; ndie "can not download $base/SHA256SUMS (no release for this version?); a local file: --native-file PATH"; return 1; }
+		want=$(awk '$2 == "abl-engine-aarch64-musl" || $2 == "*abl-engine-aarch64-musl" { print $1; exit }' "$sums"); rm -f "$sums"
 		wget -q -T 120 -O "$bin_new" "$base/abl-engine-aarch64-musl" || { rm -f "$bin_new"; ndie "can not download the engine from $base"; return 1; }
 	fi
 	[ -n "$want" ] || { rm -f "$bin_new"; ndie "no SHA256 for the engine binary: refusing to install an unchecked file"; return 1; }

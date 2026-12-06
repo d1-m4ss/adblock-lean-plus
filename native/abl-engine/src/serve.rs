@@ -53,10 +53,13 @@ impl Idx {
             // `*.d` blocks the strict subdomains of d only, never d itself
             let mut wk = 0;
             if start > 0 && self.flags & index::FLAG_WILDCARD != 0 {
-                let mut w = Vec::with_capacity(suf.len() + 2);
-                w.extend_from_slice(b"*.");
-                w.extend_from_slice(suf);
-                wk = index::key(&w);
+                // a name has at most 253 bytes: no allocation per query
+                let mut w = [0u8; 260];
+                let n = suf.len().min(255);
+                w[0] = b'*';
+                w[1] = b'.';
+                w[2..2 + n].copy_from_slice(&suf[..n]);
+                wk = index::key(&w[..2 + n]);
                 if self.keys.binary_search(&wk).is_ok() {
                     return Verdict::Block;
                 }
@@ -242,7 +245,7 @@ fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
 /// mtime (seconds) and size of a file: what a marker is about
 fn sig(path: &str) -> String {
     match std::fs::metadata(path) {
-        Ok(md) => format!("{}-{}", md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()), md.len()),
+        Ok(md) => format!("{}-{}", md.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos()), md.len()),
         Err(_) => "none".into(),
     }
 }
@@ -724,10 +727,12 @@ pub fn run(cfg: Config) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let now = mtime(&st.cfg.index);
-                if now.is_some() && now != last {
+                // a `reload` through the control socket may have loaded this very file already
+                let loaded = *st.seen.lock().unwrap();
+                if now.is_some() && now != last && now != loaded {
                     let _ = reload_index(&st); // a broken file is reported and the old index stays
-                    last = now; // once per file version
                 }
+                last = now; // once per file version
             }
         });
     }

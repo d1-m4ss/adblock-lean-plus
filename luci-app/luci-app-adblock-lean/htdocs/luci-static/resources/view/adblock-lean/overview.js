@@ -212,7 +212,7 @@ return view.extend({
 		var r = st.resources || {};
 		if (!r.mem_total)
 			return E('p', { 'class': 'cbi-value-description' }, _('No figures available.'));
-		var own = (+r.dnsmasq_rss || 0) + (+r.doh_rss || 0);
+		var own = (+r.dnsmasq_rss || 0) + (+r.doh_rss || 0) + (+r.engine_rss || 0);
 		var available = +r.mem_available || 0;
 		var other = Math.max(0, r.mem_total - available - own);
 		var rows = [
@@ -221,10 +221,11 @@ return view.extend({
 				[ other, '#9e9e9e', _('rest of the system') ],
 				[ available, 'transparent', _('available') ]
 			], +r.mem_total)),
-			row(_('dnsmasq, blocklist included'), fmtKB(r.dnsmasq_rss)),
+			row(r.engine_rss ? _('dnsmasq') : _('dnsmasq, blocklist included'), fmtKB(r.dnsmasq_rss)),
+			r.engine_rss ? row(_('Native filter, blocklist included'), fmtKB(r.engine_rss)) : '',
 			row(_('DoH proxies'), r.doh_rss ? fmtKB(r.doh_rss) : _('not running')),
 			row(_('Together'), E('strong', {}, _('%s of %s').format(fmtKB(own), fmtKB(r.mem_total)) + ' (' + Math.round(100 * own / r.mem_total) + '%)')),
-			row(_('Blocklist file'), r.blockset_size ? _('%s, compressed, %s').format(fmtKB(r.blockset_size), r.blockset_on_flash ? _('on flash') : _('in RAM')) : '-')
+			row(r.native_index ? _('Blocklist index') : _('Blocklist file'), r.blockset_size ? (r.native_index ? _('%s, %s') : _('%s, compressed, %s')).format(fmtKB(r.blockset_size), r.blockset_on_flash ? _('on flash') : _('in RAM')) : '-')
 		];
 		if (r.flash_total)
 			rows.push(row(_('Free flash space'), _('%s of %s').format(fmtKB(r.flash_free), fmtKB(r.flash_total))));

@@ -340,6 +340,7 @@ ENGINE_SOCK="${ABL_ENGINE_SOCK:-/var/run/abl-engine/ctl.sock}"
 ENGINE_INIT="${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}"
 native() { [ -f "${CFG_DIR}/uci-servers.saved" ]; }
 ctl() { "${ENGINE_BIN}" ctl "${ENGINE_SOCK}" "$@"; }
+native_up() { local i=0; while [ "${i}" -lt 20 ]; do ctl status >/dev/null 2>&1 && return 0; sleep 1; i=$((i+1)); done; return 1; }
 # the mode lives in the same file as without the engine; the filter reads it when it starts (init script)
 # the dnsmasq query log of the collector must not stay on (nobody rotates it): off, and its service with it
 native_cleanup() {
@@ -351,12 +352,14 @@ native_on() {
 	native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1
 	mkdir -p "${CFG_DIR}" && echo "mode=$1" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"
 	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
+	native_up || die "the filter did not come back after the restart (see logread -e abl-engine)"
 	say "statistics on ($1)"
 }
 native_off() {
 	native_cleanup; ( ${SVC} stop; ${SVC} disable ) >/dev/null 2>&1
 	rm -f "${MODE_FILE}"
 	${ENGINE_INIT} restart >/dev/null 2>&1 || die "the filter did not restart"
+	native_up || die "the filter did not come back after the restart (see logread -e abl-engine)"
 	say "statistics off"
 }
 if native; then
