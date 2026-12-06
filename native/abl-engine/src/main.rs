@@ -244,7 +244,7 @@ fn cmd_check(a: &[String]) {
             let w = match v { serve::Verdict::Block => "blocked", serve::Verdict::Allow => "allowed", serve::Verdict::Unlisted => "unlisted" };
             // with --list: the list that blocked the name, when the companion file says (`blocked <list>`)
             match (list, i.list_name(i.list_of(pos))) {
-                (true, Some(n)) => println!("{} {}", w, n),
+                (true, Some(n)) => println!("{} {}", w, &*n),
                 _ => println!("{}", w),
             }
         }

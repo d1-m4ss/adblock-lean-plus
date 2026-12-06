@@ -49,7 +49,7 @@ struct Rec {
     qtype: u16,
     res: Res,
     name: String,
-    list: u8, // number of the list that blocked it (0: unknown)
+    list: Option<std::sync::Arc<str>>, // the list that blocked it, taken at that moment (a later index may number its lists otherwise)
 }
 
 #[derive(Default)]
@@ -126,10 +126,10 @@ impl Stats {
     }
 
     pub fn record(&self, now: u64, client: Option<IpAddr>, qtype: u16, name: &[u8], res: Res) {
-        self.record_l(now, client, qtype, name, res, 0)
+        self.record_l(now, client, qtype, name, res, None)
     }
 
-    pub fn record_l(&self, now: u64, client: Option<IpAddr>, qtype: u16, name: &[u8], res: Res, list: u8) {
+    pub fn record_l(&self, now: u64, client: Option<IpAddr>, qtype: u16, name: &[u8], res: Res, list: Option<std::sync::Arc<str>>) {
         let Ok(mut s) = self.0.lock() else { return };
         let h = now / 3600 * 3600;
         if s.hours.back().map_or(true, |x| x.t != h) {
@@ -288,7 +288,8 @@ impl Stats {
         for ((name, _), v) in s.ups.iter().zip(s.up_h.iter()) {
             // mean answer time (0 when every attempt of the hour failed) and the failed attempts
             for (h, sum, n, f) in v.iter().filter(|(h, _, n, f)| *h >= since && (*n > 0 || *f > 0)) {
-                out += &format!("upstream_hourly {} {} {} {}\n", name, h, if *n > 0 { (sum + n / 2) / n } else { 0 }, f);
+                // at least 1 ms when there were answers: 0 means "all failed" to the page (an upstream on the LAN answers in < 1 ms)
+                out += &format!("upstream_hourly {} {} {} {}\n", name, h, if *n > 0 { ((sum + n / 2) / n).max(1) } else { 0 }, f);
             }
         }
         if ln > 0 {
@@ -298,7 +299,7 @@ impl Stats {
     }
 
     /// `abl-stats.sh page <all|blocked|allowed> <n> [search]`: 50 rows newest first, then "more 0|1"
-    pub fn page(&self, filter: &str, page: usize, search: &str, host: &dyn Fn(&str) -> Option<String>, lists: &dyn Fn(u8) -> Option<String>) -> Result<String, String> {
+    pub fn page(&self, filter: &str, page: usize, search: &str, host: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
         if !matches!(filter, "all" | "blocked" | "allowed") {
             return Err("filter: all, blocked or allowed".into());
         }
@@ -330,8 +331,11 @@ impl Stats {
                 break;
             }
             if got >= from {
-                let ln = if r.list == 0 { None } else { lists(r.list) }.map(|n| esc(n.as_bytes())).unwrap_or_else(|| "-".into());
-                out += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.t, addr, hn.unwrap_or_else(|| "-".into()), qtype_name(r.qtype), r.res.ch(), r.name, ln);
+                // the list name as it is (the build keeps control characters out of it); a tab would shift the columns
+                let ln = r.list.as_deref().map(|n| n.replace(['\t', '\n'], " ")).unwrap_or_else(|| "-".into());
+                // the root name is empty: "." keeps the columns apart (the reader splits on runs of tabs)
+                let nm = if r.name.is_empty() { "." } else { r.name.as_str() };
+                out += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.t, addr, hn.unwrap_or_else(|| "-".into()), qtype_name(r.qtype), r.res.ch(), nm, ln);
             }
             got += 1;
         }
@@ -376,9 +380,6 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn nolist(n: u8) -> Option<String> {
-        if n == 2 { Some("hagezi:pro".into()) } else { None }
-    }
     fn nohost(_: &str) -> Option<String> {
         None
     }
@@ -421,25 +422,25 @@ mod tests {
             st.record(1_796_400_000 + i, ip("10.0.0.5"), 1, format!("n{}.example", i).as_bytes(), r);
         }
         let h = |a: &str| if a == "10.0.0.5" { Some("Laptop".to_string()) } else { None };
-        let p0 = st.page("all", 0, "", &h, &nolist).unwrap();
+        let p0 = st.page("all", 0, "", &h).unwrap();
         let l: Vec<&str> = p0.lines().collect();
         assert_eq!(l.len(), 51);
         assert!(l[0].ends_with("\tn119.example\t-") && l[49].ends_with("\tn70.example\t-") && l[50] == "more 1");
         assert_eq!(l[0].split('\t').collect::<Vec<_>>()[1..5], ["10.0.0.5", "Laptop", "A", "f"]);
-        let p2 = st.page("all", 2, "", &h, &nolist).unwrap();
+        let p2 = st.page("all", 2, "", &h).unwrap();
         assert!(p2.ends_with("n0.example\t-\nmore 0\n") && p2.lines().count() == 21);
-        let b = st.page("blocked", 0, "", &h, &nolist).unwrap();
+        let b = st.page("blocked", 0, "", &h).unwrap();
         assert_eq!(b.lines().count(), 41); // 40 blocked + more
         assert!(b.ends_with("more 0\n"));
-        assert_eq!(st.page("all", 0, "LAPTOP", &h, &nolist).unwrap().lines().count(), 51);
-        assert!(st.page("all", 0, "n11", &h, &nolist).unwrap().lines().next().unwrap().ends_with("n119.example\t-"));
-        assert!(st.page("x", 0, "", &h, &nolist).is_err() && st.page("all", 0, "a b", &h, &nolist).is_err());
+        assert_eq!(st.page("all", 0, "LAPTOP", &h).unwrap().lines().count(), 51);
+        assert!(st.page("all", 0, "n11", &h).unwrap().lines().next().unwrap().ends_with("n119.example\t-"));
+        assert!(st.page("x", 0, "", &h).is_err() && st.page("all", 0, "a b", &h).is_err());
     }
     #[test]
     fn counts_mode_keeps_no_ring_and_hours_survive_a_dump() {
         let st = Stats::new(false, &[]);
         st.record(1_796_400_000, None, 1, b"a.example", Res::Blocked);
-        assert_eq!(st.page("all", 0, "", &nohost, &nolist).unwrap(), "more 0\n");
+        assert_eq!(st.page("all", 0, "", &nohost).unwrap(), "more 0\n");
         let d = st.dump_hours();
         let st2 = Stats::new(false, &[]);
         st2.load_hours(&d, 1_796_400_100);
@@ -458,7 +459,7 @@ mod tests {
         assert!(s.lines().all(|l| l.starts_with("hour ") || l.starts_with("top_") || l.starts_with("upstream")));
         assert_eq!(s.lines().filter(|l| l.starts_with("hour ")).count(), 1);
         assert!(s.contains("a\\010hour\\032") || s.contains("\\010"), "{}", s);
-        let p = st.page("all", 0, "", &nohost, &nolist).unwrap();
+        let p = st.page("all", 0, "", &nohost).unwrap();
         assert_eq!(p.lines().count(), 2);
         assert_eq!(p.lines().next().unwrap().split('\t').count(), 7);
     }

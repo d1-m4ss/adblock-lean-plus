@@ -81,7 +81,7 @@ on 6 December 2026, statistics and query log on:
 |---|---|---|
 | 🧠 DNS, blocking and DoH together | 113 MB (1.4 million names, measured earlier) | **22 MB** |
 | of which the filter / dnsmasq | dnsmasq 91–104 MB | filter 10–12 MB, dnsmasq 1 MB |
-| 📈 Growth | grows with the list | the filter went from 10.2 MB at start to about 12 MB in the first hours of traffic; by design it stops at about 18 MB (cache 6 MB, query log 2 MB); the 24 hour curve is being recorded |
+| 📈 Growth | grows with the list | the filter went from 10.2 MB at start to about 12 MB in the first hours of traffic, while its cache (at most 4096 answers, 1–2 MB) and query log (at most 20,000 queries, about 2 MB) fill up; both are capped, so it should level off around 15 MB (an estimate: the 24 hour curve is being recorded) |
 
 ### Other engines we tried
 
@@ -411,11 +411,14 @@ Domains of your allowlist are counted too, as they are removed only after this s
 ### Backup and import
 
 LuCI → Services → Adblock-lean-plus, section **Backup**: "Download backup" saves one JSON file with the subscriptions
-(including the switched-off ones and your names for them), the local allowlist and blocklist, the update schedule and "start at boot";
-"Import…" restores them, for example on a new router. The router checks the whole file before anything is written;
-then choose "Update lists now". Not in the file: DNS/DoH settings, the size limits of the preset and other options of the
-adblock-lean config files (such as allowlist-only mode). A hand-written
-update schedule (not "daily at …") is saved but not restored. Importing "start at boot: no" also stops blocking.
+(including the switched-off ones and your names for them), the local allowlist and blocklist, the update schedule, "start at boot",
+the [encrypted DNS bypass switch](#blocking-encrypted-dns-bypass-switch) and the [statistics](#statistics-and-query-log) setting
+(off / counters / query log; not the data); "Import…" restores them, for example on a new router. The router checks the whole file
+before anything is written; then choose "Update lists now". A backup made before December 2026 has no switch and no statistics
+setting: importing it leaves both as they are. Not in the file: DNS/DoH settings, the [native engine](#-native-engine-experimental-flint-2-only)
+(it changes dnsmasq's DNS servers: set it up again by hand), the size limits of the preset and other options of the adblock-lean
+config files (such as allowlist-only mode), and the statistics page's "show the answer times of the upstream servers" (kept in
+the browser). A hand-written update schedule (not "daily at …") is saved but not restored. Importing "start at boot: no" also stops blocking.
 
 This backup is a small JSON file. The router's own backup (System → Backup) is a different thing: with the blocklist
 kept on flash it also contains that blocklist, about 10 MB.
@@ -471,7 +474,9 @@ Optional and **off by default**. *Services → Adblock-lean-plus → Statistics*
   upstream DoH/DNS servers answer (dnsmasq's own per-server mean, asked for every hour and every 5 minutes while a
   page of this app is open). The Overview shows one line of it.
 - **Query log** (the second setting): 50 queries per page, newest first, filter *blocked / allowed*, search by name,
-  device or address; device names come from the DHCP leases. It shows which device asked for which name: tell the
+  device or address; device names come from the DHCP leases. Times are shown as on the router (its time zone, 24 hours).
+  *Allowed · cache* means the answer came from the cache; *Allowed*, from an upstream DNS server (the DoH proxies or any
+  other). The answer times of the upstream servers can be hidden (a checkbox under the setting, kept in the browser). It shows which device asked for which name: tell the
   people using your network, or keep to counters.
 - Everything is in RAM (`/tmp/abl-stats`): at most 6 MB of query log on routers with 512 MB of RAM or more (2 MB
   below; the oldest is dropped, so how many hours it covers depends on your traffic), and it starts anew after a reboot.
@@ -521,10 +526,11 @@ index of 8 bytes per name, cache, upstream choice, statistics) → DoH proxies. 
 - `apply` also sets dnsmasq `cachesize` to 0 (the filter has the cache; `revert` puts the old value back) and refuses with `dnssec` on. dnsmasq also adds the client subnet (`add-subnet=32,64`) so that the filter can tell the devices apart: domain-specific servers such as `/pool.ntp.org/1.1.1.1` get the IPv4 address of the asking device (a private one) and, for IPv6 devices, only its /64 prefix (IPv6 devices then count as one per network).
   Restarting the filter (statistics on/off, an update of the binary) is a short outage of DNS: dnsmasq has no cache to cover it.
 - **Statistics** (LuCI pages, query log) come from the filter instead of the collector: percentages with counts, queries per
-  hour split into forwarded / from cache / blocked, one answer-time line per DoH server, the filter's own answer time
+  hour split into blocked / allowed from the cache / allowed and asked of an upstream server, one answer-time line per DoH server, the filter's own answer time
   (about 0.2 ms), top lists you can click to filter the log.
 - **Which list blocked a name:** the build writes a companion file `<index>.src` (one byte per name, +1.2 MB beside the
-  index; the filter reads one byte per blocked query, nothing is kept in RAM). The query log shows the list under the
+  index: on flash when the blocklist is kept there, otherwise in `/var/run`, which is RAM). The filter does not load it:
+  it reads one byte per blocked query, in the query log mode only. The query log shows the list under the
   name; of a name in several lists the first is shown. `abl-engine check --index F --list NAME` prints it too.
 - **Stop / Pause** make the filter forward everything; **Start / Resume** bring blocking back.
 - **Back to dnsmasq:** `sh /usr/lib/adblock-lean/abl-native-uci.sh revert` (also done by `disable`, `uninstall` and, with no

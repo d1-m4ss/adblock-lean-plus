@@ -37,7 +37,7 @@ pub struct Idx {
 pub struct Src {
     file: std::fs::File,
     off: u64,
-    pub names: Vec<String>,
+    pub names: Vec<Arc<str>>,
 }
 
 impl Src {
@@ -73,8 +73,8 @@ impl Idx {
         }
     }
 
-    pub fn list_name(&self, n: u8) -> Option<&str> {
-        self.src.as_ref()?.names.get((n as usize).checked_sub(1)?).map(|s| s.as_str())
+    pub fn list_name(&self, n: u8) -> Option<Arc<str>> {
+        self.src.as_ref()?.names.get((n as usize).checked_sub(1)?).cloned()
     }
 
     /// verdict and, for a block, the position of the key that matched
@@ -288,7 +288,11 @@ fn sig(path: &str) -> String {
 
 pub fn load_index(path: &str) -> Result<Idx, String> {
     let (flags, sum, keys) = index::read_sum(path)?;
-    let src = index::open_src(&format!("{}.src", path), sum, keys.len()).map(|(file, off, names)| Src { file, off, names });
+    let src = index::open_src(&format!("{}.src", path), sum, keys.len()).map(|(file, off, names)| Src {
+        file,
+        off,
+        names: names.into_iter().map(|n| Arc::from(n.replace(|c: char| c.is_control(), "?"))).collect(),
+    });
     Ok(Idx { flags, keys, sum, src })
 }
 
@@ -351,7 +355,7 @@ impl State {
     }
 
     /// `t0`: when the filter took the query; the time to a local answer (block, cache) is kept for the statistics
-    fn rec(&self, q: &Query, res: Res, t0: Instant, list: u8) {
+    fn rec(&self, q: &Query, res: Res, t0: Instant, list: Option<Arc<str>>) {
         if let Some(st) = &self.stats {
             let now = now_secs();
             st.record_l(now, q.client, q.qtype, &q.qname, res, list);
@@ -473,13 +477,14 @@ impl State {
         let (verdict, pos) = if self.paused.load(Relaxed) { (Verdict::Unlisted, None) } else { idx.lookup(&q.qname) };
         if verdict == Verdict::Block {
             self.ctr.blocked.fetch_add(1, Relaxed);
-            let list = if self.stats.is_some() { idx.list_of(pos) } else { 0 };
+            // only the query log shows it: no read in the counters mode
+            let list = if self.cfg.stats.as_deref() == Some("log") { idx.list_name(idx.list_of(pos)) } else { None };
             self.rec(&q, Res::Blocked, t0, list);
             return Err(Some(dns::nxdomain(pkt, &q)));
         }
         if let Some(r) = self.cache_get(&q, pkt, tcp) {
             self.ctr.cached.fetch_add(1, Relaxed);
-            self.rec(&q, Res::Cached, t0, 0);
+            self.rec(&q, Res::Cached, t0, None);
             return Err(Some(r));
         }
         let uq = dns::upstream_query(pkt, &q);
@@ -491,7 +496,7 @@ impl State {
         match resp {
             Some(mut r) => {
                 self.ctr.forwarded.fetch_add(1, Relaxed);
-                self.rec(q, Res::Forwarded, Instant::now(), 0);
+                self.rec(q, Res::Forwarded, Instant::now(), None);
                 if !tcp {
                     self.cache_put(q, &r);
                 }
@@ -894,13 +899,11 @@ fn control_reply(st: &State, line: &str) -> String {
     let Some(stats) = &st.stats else { return "ERROR: statistics are off\n".into() };
     let hosts = leases(&st.cfg.leases);
     let host = |a: &str| hosts.get(a).cloned();
-    let cur = st.idx.read().ok().and_then(|g| g.clone());
-    let list = |n: u8| cur.as_ref().and_then(|i| i.list_name(n).map(String::from));
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.as_slice() {
         ["summary"] => stats.summary(now_secs(), &host),
         ["page", f, n] | ["page", f, n, _] => match n.parse::<usize>() {
-            Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host, &list).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
+            Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
             Err(_) => "ERROR: page: a number\n".into(),
         },
         ["status"] => {
@@ -1069,14 +1072,38 @@ mod tests {
         let i = load_index(&ip).unwrap();
         let (v, pos) = i.lookup(b"x.track.example");
         assert_eq!(v, Verdict::Block);
-        assert_eq!(i.list_name(i.list_of(pos)), Some("second"));
+        assert_eq!(i.list_name(i.list_of(pos)).as_deref(), Some("second"));
         let (_, pos) = i.lookup(b"ads.example");
-        assert_eq!(i.list_name(i.list_of(pos)), Some("first"));
+        assert_eq!(i.list_name(i.list_of(pos)).as_deref(), Some("first"));
         let (v, pos) = i.lookup(b"ok.example");
         assert_eq!((v, i.list_of(pos)), (Verdict::Allow, 0));
         // a companion of another index is ignored
         index::write(&ip, 0, &[2, 4, 6]).unwrap();
         assert!(load_index(&ip).unwrap().src.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_log_keeps_the_list_name_of_the_index_that_blocked() {
+        let dir = format!("{}/abl-src-log-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::create_dir_all(&dir);
+        let ip = format!("{}/i", dir);
+        let put = |names: &[&str]| {
+            let k = vec![index::key(b"ads.example")];
+            index::write(&ip, 0, &k).unwrap();
+            let sum = index::sum(&ip).unwrap();
+            let n: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+            index::write_src(&format!("{}.src", ip), sum, &n, &[n.len() as u8]).unwrap();
+        };
+        put(&["first"]);
+        let st = State::new(Config { index: ip.clone(), upstreams: vec!["127.0.0.1:9".parse().unwrap()], stats: Some("log".into()), workers: 1, ..Default::default() }).unwrap();
+        assert_eq!(st.handle(&query("ads.example", false), false).unwrap()[3] & 0xf, 3);
+        // the next index numbers its lists otherwise (a list failed to download): the old row keeps its own name
+        put(&["other", "second"]);
+        assert!(control_reply(&st, "reload").starts_with("ok "));
+        assert_eq!(st.handle(&query("ads.example", false), false).unwrap()[3] & 0xf, 3);
+        let p = control_reply(&st, "page blocked 0");
+        let l: Vec<&str> = p.lines().collect();
+        assert!(l[0].ends_with("\tads.example\tsecond") && l[1].ends_with("\tads.example\tfirst"), "{}", p);
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

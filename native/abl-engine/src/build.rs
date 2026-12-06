@@ -235,30 +235,33 @@ pub fn run(a: &Args) -> Result<Stats, String> {
     // stable: of equal keys the first one (the earliest list) stays
     ents.sort_by_key(|e| e.0);
     ents.dedup_by_key(|e| e.0);
-    let blocks: HashSet<u64> = ents.iter().map(|e| e.0).collect();
+    // ents is sorted: a binary search instead of a set of the block keys (memory: one copy of the keys less)
+    let mut exc: Vec<(u64, u8)> = Vec::new();
     for l in &part_allow {
         let t = first_token(l);
         let k = index::key(t);
-        if !blocks.contains(&k) {
-            ents.push((k | 1, 0));
+        if ents.binary_search_by_key(&k, |e| e.0).is_err() {
+            exc.push((k | 1, 0));
         }
     }
+    ents.extend(exc);
     ents.sort_unstable_by_key(|e| e.0);
     ents.dedup_by_key(|e| e.0);
     let keys: Vec<u64> = ents.iter().map(|e| e.0).collect();
+    let bytes: Vec<u8> = if a.names.is_some() { ents.iter().map(|e| e.1).collect() } else { Vec::new() };
+    drop(ents);
     wild |= part_allow.iter().any(|l| first_token(l).starts_with(b"*."));
     let flags = if a.whitelist { index::FLAG_WHITELIST } else { 0 } | if wild { index::FLAG_WILDCARD } else { 0 };
     index::write(&a.out, flags, &keys).map_err(|e| e.to_string())?;
     let src = format!("{}.src", a.out);
-    match &a.names {
-        Some(_) => {
-            let names: Vec<String> = src_names(a);
-            let sum = index::sum(&a.out)?;
-            let bytes: Vec<u8> = ents.iter().map(|e| e.1).collect();
-            index::write_src(&src, sum, &names, &bytes).map_err(|e| e.to_string())?;
-        }
-        None => {
+    let _ = std::fs::remove_file(&src);
+    if a.names.is_some() {
+        // optional: the index works without it, so a failure (e.g. no room on flash) only costs the list column of the log
+        let r = index::sum(&a.out).and_then(|sum| index::write_src(&src, sum, &src_names(a), &bytes).map_err(|e| e.to_string()));
+        if let Err(e) = r {
+            eprintln!("build: companion file {} not written ({}); the query log will not say which list blocked a name", src, e);
             let _ = std::fs::remove_file(&src);
+            let _ = std::fs::remove_file(format!("{}.tmp", src));
         }
     }
     // 3. statistics files

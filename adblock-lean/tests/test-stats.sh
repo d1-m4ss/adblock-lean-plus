@@ -245,6 +245,10 @@ jf() { echo "${j}" | jsonfilter -e "$1" 2>/dev/null; }
 check "rpcd get_stats: mode and hours" "$(jf '@.mode') $(jf '@.hours[1][0]') $(jf '@.hours[1][2]')" "log ${h} 5"
 check "rpcd get_stats: top lists" "$(jf '@.top_blocked[0][0]') $(jf '@.top_blocked[0][1]') $(jf '@.top_clients[0][1]') $(jf '@.top_clients[1][1]')" "ads.b 11 laptop "
 check "rpcd get_stats: answer times" "$(jf '@.upstream[0][1]') $(jf '@.upstream_hours[0][1]')" "20 25"
+# the pages show times in the router's zone: the offset from UTC in seconds (POSIX TZ: UTC-2 is two hours east)
+j=$(TZ=UTC-2 sh "${R}" call get_stats </dev/null 2>&1); check "rpcd get_stats: tz_offset east" "$(jf '@.tz_offset')" "7200"
+j=$(TZ='<-0330>3:30' sh "${R}" call get_stats </dev/null 2>&1); check "rpcd get_stats: tz_offset west, half hour" "$(jf '@.tz_offset')" "-12600"
+j=$(TZ=UTC sh "${R}" call get_stats </dev/null 2>&1); check "rpcd get_stats: tz_offset UTC" "$(jf '@.tz_offset')" "0"
 printf '1796400001\t10.0.0.6\tA\tb\tads.example\n1796400002\t10.0.0.5\tAAAA\tf\tok.example\n' > "${T}/d/r.cur"
 j=$(echo '{"filter":"all","page":0,"search":""}' | sh "${R}" call get_querylog 2>&1)
 check "rpcd get_querylog: rows newest first, empty client name" "$(jf '@.ok') $(jf '@.more') $(jf '@.rows[0][5]') $(jf '@.rows[0][2]'):$(jf '@.rows[1][2]'):$(jf '@.rows[1][4]')" "true false ok.example laptop::b"

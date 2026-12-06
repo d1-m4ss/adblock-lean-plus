@@ -6,8 +6,9 @@
 'require ui';
 'require poll';
 'require dom';
+'require view.adblock-lean.liststatus as liststatus';
 
-var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', expect: { '': {} } });
+var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
 var callSetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'set_stats', params: [ 'mode' ], expect: { '': {} } });
 var callQuerylog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_querylog', params: [ 'filter', 'page', 'search' ], expect: { '': {} } });
 
@@ -17,7 +18,8 @@ var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local
 var C_ALLOWED = '#5b8def', C_BLOCKED = '#e5534b', C_TIME = '#8a8f98', C_CACHE = '#3a9a5b';
 var C_UP = [ '#2b7de9', '#d98e04', '#8e6bd1', '#1f9d8f' ]; // one colour per upstream server
 var RESULT = {
-	b: [ C_BLOCKED, _('Blocked') ], c: [ C_CACHE, _('Cache') ], f: [ C_ALLOWED, _('Forwarded') ],
+	// allowed queries are answered from the cache or asked of an upstream DNS server (the router's DoH proxies or any other)
+	b: [ C_BLOCKED, _('Blocked') ], c: [ C_CACHE, _('Allowed · cache') ], f: [ C_ALLOWED, _('Allowed') ],
 	l: [ C_TIME, _('Local') ], o: [ C_TIME, _('Other') ]
 };
 
@@ -25,15 +27,16 @@ var RESULT = {
 function T(v) { return document.createTextNode(v == null ? '' : String(v)); }
 function fmtInt(n) { return (+n || 0).toLocaleString(); }
 function pct(a, b) { return b ? (100 * a / b).toFixed(1) + ' %' : '-'; }
-function hhmm(ts) { var d = new Date(ts * 1000); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+// times in the router's zone, 24 hours (liststatus.fmtTime)
+function hhmm(ts) { return liststatus.fmtTime(ts, 'hm'); }
 // the data covers less than 24 hours after a start (they are kept in RAM only)
 function sinceNote(st) {
 	var s = +st.since || 0;
 	return s && st.now - s < 86400 ? E('p', { 'style': 'font-size:90%;opacity:.8' }, [ T(_('Data since %s (the statistics start again after a reboot or a restart of the filter).').format(when(s, st.now))) ]) : '';
 }
+// today: the time only; else the date too
 function when(ts, now) {
-	var d = new Date(ts * 1000), t = d.toLocaleTimeString();
-	return now - ts < 86400 && new Date(now * 1000).getDate() === d.getDate() ? t : d.toLocaleDateString() + ' ' + t;
+	return liststatus.fmtTime(ts, 'date') === liststatus.fmtTime(now, 'date') ? liststatus.fmtTime(ts, 'time') : liststatus.fmtTime(ts);
 }
 
 // big number first (the share), the count small under it; rgb: the colour of the query log rows of the same kind
@@ -85,7 +88,7 @@ function chart(slots, kind, unit, cols) {
 		kids.push(svgText(L - 5, yy + 4, fmtInt(Math.round(v)), { 'text-anchor': 'end' }));
 	});
 	slots.forEach(function(s, i) {
-		var x = L + i * sw, hour = new Date(s.ts * 1000).getHours();
+		var x = L + i * sw, hour = liststatus.fmtTime(s.ts, 'hour');
 		if (hour % 3 === 0 && i < n - 1) {
 			kids.push(svg('line', { x1: x + sw / 2, x2: x + sw / 2, y1: Tp + ph, y2: Tp + ph + 4, stroke: 'currentColor', 'stroke-opacity': .5 }));
 			kids.push(svgText(x + sw / 2, H - 6, hhmm(s.ts), { 'text-anchor': 'middle' }));
@@ -146,7 +149,7 @@ function table(head, rows, empty, tints) {
 
 // the top lists: a plain table, not LuCI's `.table` (themes such as footstrap turn a `.table` narrower than ~570 px into one
 // card per row); name on the left, the count on the right
-function mini(head, rows, empty) {
+function mini(head, rows, empty, rowStyle) {
 	var line = 'padding:.3em .5em;border-bottom:1px solid rgba(128,128,128,';
 	var cell = function(c, i, th) {
 		var last = i === head.length - 1;
@@ -157,7 +160,7 @@ function mini(head, rows, empty) {
 	// display:table: some themes make every table a block (to scroll it sideways), then the rows do not fill the column
 	return E('table', { 'style': 'display:table;width:100%;border-collapse:collapse;table-layout:auto' }, [
 		E('tr', {}, head.map(function(h, i) { return cell(h, i, true); }))
-	].concat(rows.length ? rows.map(function(r) { return E('tr', {}, r.map(function(c, i) { return cell(c, i, false); })); })
+	].concat(rows.length ? rows.map(function(r) { return E('tr', { 'style': rowStyle || null }, r.map(function(c, i) { return cell(c, i, false); })); })
 		: [ E('tr', {}, [ E('td', { 'colspan': head.length, 'style': line + '.15)' }, [ E('em', {}, [ T(empty) ]) ]) ]) ]));
 }
 
@@ -194,11 +197,25 @@ return view.extend({
 				} }, _('Apply')),
 				st.running ? E('span', { 'class': 'spinning' }, _('Applying: dnsmasq restarts…')) : ''
 			]),
+			mode !== 'off' ? E('label', { 'style': 'display:block;margin-top:.6em' }, [
+				E('input', { 'type': 'checkbox', 'checked': self.upstreamShown() ? '' : null, 'change': function(ev) {
+					try { window.localStorage.setItem('abl-stats-upstream', ev.target.checked ? 'on' : 'off'); } catch (e) {}
+					var d = document.getElementById('abl-stats-day');
+					if (d && self.dayStats) dom.content(d, self.renderDay(self.dayStats));
+				} }),
+				' ', _('Show the answer times of the upstream DNS servers (this browser only)')
+			]) : '',
 			st.switch_log && !st.running && /ERROR|WARNING/.test(st.switch_log) ? E('pre', { 'style': 'white-space:pre-wrap' }, [ T(st.switch_log) ]) : ''
 		]);
 	},
 
+	// the answer times of the upstream servers are optional: kept in this browser (localStorage), shown by default
+	upstreamShown: function() {
+		try { return window.localStorage.getItem('abl-stats-upstream') !== 'off'; } catch (e) { return true; }
+	},
+
 	renderDay: function(st) {
+		this.dayStats = st;
 		var now = st.now, h0 = Math.floor(now / 3600) * 3600, by = {}, lat = {}, tot = 0, blk = 0, cac = 0;
 		(st.hours || []).forEach(function(h) { by[h[0]] = h; tot += h[1]; blk += h[2]; cac += h[3]; });
 		(st.upstream_hours || []).forEach(function(u) { lat[u[0]] = u[1]; });
@@ -208,7 +225,7 @@ return view.extend({
 			if (h[1] > 0 && (!peak || h[1] > peak.total)) peak = { ts: t, total: h[1] };
 			slots.push({ ts: t, parts: [ [ h[2], C_BLOCKED ], [ h[3], C_CACHE ], [ Math.max(0, h[1] - h[2] - h[3]), C_ALLOWED ] ],
 				title: '%s–%s: %s %s — %s %s (%s), %s %s, %s %s'.format(hhmm(t), hhmm(t + 3600), fmtInt(h[1]), _('queries'),
-					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('from cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), st.native_stats ? _('forwarded') : _('other allowed')) });
+					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('allowed from the cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), st.native_stats ? _('allowed, asked upstream') : _('other allowed')) });
 			lslots.push({ ts: t, value: lat[t] != null ? lat[t] : null, title: '%s–%s: %s'.format(hhmm(t), hhmm(t + 3600), lat[t] != null ? lat[t] + ' ms' : _('no data')) });
 		}
 		// one line per upstream server when the filter keeps them (hourly mean of each), else the single mean line
@@ -231,24 +248,26 @@ return view.extend({
 		})) : '';
 		var up = st.upstream || [], used = up.filter(function(u) { return u[2] > 0; });
 		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
+		// optional (a setting of this browser), and only when there is something to show
+		var showUp = this.upstreamShown() && (names.length > 0 || up.length > 0 || Object.keys(lat).length > 0);
 		return E([], [
 			E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(8em,1fr));gap:.6em;margin-bottom:1em' }, [
 				tile(_('Queries'), fmtInt(tot), _('last 24 hours')),
 				tile(_('Blocked'), pct(blk, tot), _('%s queries').format(fmtInt(blk)), '229,83,75'),
-				tile(_('Allowed'), pct(tot - blk, tot), _('%s queries').format(fmtInt(tot - blk)), '91,141,239'),
-				tile(_('From cache'), pct(cac, tot), _('%s queries').format(fmtInt(cac)), '58,154,91'),
+				// the cache is a part of the allowed queries (a blocked name is answered by the filter, never from the cache)
+				tile(_('Allowed'), pct(tot - blk, tot), _('%s queries, %s of them from the cache').format(fmtInt(tot - blk), pct(cac, tot - blk)), '91,141,239'),
 				st.local_us != null ? tile(_('Local answer'), st.local_us < 1000 ? st.local_us + ' µs' : (st.local_us / 1000).toFixed(1) + ' ms', _('filter\'s own time')) : '',
-				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of DoH servers'))
+				showUp ? tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of the upstream servers')) : ''
 			]),
 			E('h4', {}, _('Queries per hour')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(peak ? _('One bar is one hour; the last bar is the current hour so far. Busiest hour: %s queries at %s.').format(fmtInt(peak.total), hhmm(peak.ts)) : _('One bar is one hour; the last bar is the current hour so far.')) ]),
-			legend([ [ C_ALLOWED, st.native_stats ? _('forwarded') : _('other allowed') ], [ C_CACHE, _('from cache') ], [ C_BLOCKED, _('blocked') ] ]),
+			legend([ [ C_ALLOWED, st.native_stats ? _('allowed, asked upstream') : _('other allowed') ], [ C_CACHE, _('allowed from the cache') ], [ C_BLOCKED, _('blocked') ] ]),
 			chart(slots, 'bars', _('queries')),
-			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')),
-			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]),
-			names.length ? upLegend : '',
-			names.length ? chart(mslots, 'lines', 'ms', shown.map(colour)) : chart(lslots, 'line', 'ms'),
-			names.length ? '' : used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
+			showUp ? E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')) : '',
+			showUp ? E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]) : '',
+			showUp && names.length ? upLegend : '',
+			!showUp ? '' : names.length ? chart(mslots, 'lines', 'ms', shown.map(colour)) : chart(lslots, 'line', 'ms'),
+			!showUp || names.length ? '' : used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
 			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
 				E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, E('em', {}, _('No answer times yet: dnsmasq reports them every few minutes while this page is open.')))
@@ -278,11 +297,11 @@ return view.extend({
 		return E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:1em 2em;align-items:start' }, [
 			E('div', {}, [
 				E('h4', {}, _('Most blocked names')),
-				mini([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'blocked'), fmtInt(t[1]) ]; }), _('None yet'))
+				mini([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'blocked'), fmtInt(t[1]) ]; }), _('None yet'), tint('b'))
 			]),
 			st.native_stats ? E('div', {}, [
 				E('h4', {}, _('Most requested names (allowed)')),
-				mini([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'allowed'), fmtInt(t[1]) ]; }), _('None yet'))
+				mini([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'allowed'), fmtInt(t[1]) ]; }), _('None yet'), tint('f'))
 			]) : '',
 			E('div', {}, [
 				E('h4', {}, _('Busiest devices')),

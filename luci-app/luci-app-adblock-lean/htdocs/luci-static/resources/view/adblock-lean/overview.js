@@ -9,16 +9,17 @@
 'require view.adblock-lean.names as listnames';
 'require view.adblock-lean.liststatus as liststatus';
 
-var callStatus = rpc.declare({ object: 'luci.adblock-lean', method: 'status', expect: { '': {} } });
+var callStatus = rpc.declare({ object: 'luci.adblock-lean', method: 'status', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
 var callAction = rpc.declare({ object: 'luci.adblock-lean', method: 'action', params: [ 'name' ], expect: { '': {} } });
 var callCheck = rpc.declare({ object: 'luci.adblock-lean', method: 'check', params: [ 'domain' ], expect: { '': {} } });
 var callSetSchedule = rpc.declare({ object: 'luci.adblock-lean', method: 'set_schedule', params: [ 'schedule' ], expect: { '': {} } });
-var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', expect: { '': {} } });
+var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
 var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscriptions', params: [ 'text', 'dry_run' ], expect: { '': {} } });
 var callCatalog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_catalog', expect: { '': {} } });
 var callGetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'get_doh_block', expect: { '': {} } });
 var callSetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'set_doh_block', params: [ 'enable' ], expect: { '': {} } });
-var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', expect: { '': {} } });
+var callSetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'set_stats', params: [ 'mode' ], expect: { '': {} } });
+var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset); return r; }, expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text', 'dry_run' ], expect: { '': {} } });
 
@@ -44,9 +45,25 @@ function parseBackup(text) {
 			(s.title === undefined || (typeof s.title === 'string' && NAME.test(s.title)));
 	};
 	if (!Array.isArray(d.subscriptions) || !d.subscriptions.every(okSub) || typeof d.allowlist !== 'string' ||
-	    typeof d.blocklist !== 'string' || typeof d.update_schedule !== 'string' || typeof d.start_at_boot !== 'boolean')
+	    typeof d.blocklist !== 'string' || typeof d.update_schedule !== 'string' || typeof d.start_at_boot !== 'boolean' ||
+	    // added later (2026-12): a backup without them leaves these settings as they are
+	    (d.doh_block !== undefined && typeof d.doh_block !== 'boolean') ||
+	    (d.statistics !== undefined && [ 'off', 'counts', 'log' ].indexOf(d.statistics) < 0))
 		return { error: _('The backup file is incomplete or damaged.') };
 	return d;
+}
+
+// polls a status call (every 2 s, at most 90 s) until the router reports that its background job ended (running: false)
+function waitIdle(call) {
+	var until = Date.now() + 90000;
+	var poll = function() {
+		return L.resolveDefault(call(), {}).then(function(r) {
+			if (!r.running || Date.now() > until)
+				return;
+			return new Promise(function(ok) { window.setTimeout(ok, 2000); }).then(poll);
+		});
+	};
+	return poll();
 }
 
 function note(message, kind) {
@@ -62,6 +79,11 @@ function must(what) {
 	};
 }
 
+// the statistics page's setting "show the answer times of the upstream DNS servers" (localStorage, shown by default)
+function upShown() {
+	try { return window.localStorage.getItem('abl-stats-upstream') !== 'off'; } catch (e) { return true; }
+}
+
 function fmtInt(n) {
 	return (+n || 0).toLocaleString();
 }
@@ -69,11 +91,11 @@ function fmtInt(n) {
 function fmtAge(ts, now) {
 	if (!ts)
 		return _('never');
-	var s = Math.max(0, now - ts), d = new Date(ts * 1000);
+	var s = Math.max(0, now - ts);
 	var ago = s < 3600 ? _('%d min ago').format(Math.floor(s / 60))
 		: s < 172800 ? _('%d h ago').format(Math.floor(s / 3600))
 		: _('%d days ago').format(Math.floor(s / 86400));
-	return '%s (%s)'.format(d.toLocaleString(), ago);
+	return '%s (%s)'.format(liststatus.fmtTime(ts), ago);
 }
 
 function stateBadge(st) {
@@ -145,7 +167,8 @@ return view.extend({
 		return E('table', { 'class': 'table' }, [
 			row(_('Last 24 hours'), [ _('%s queries, %s blocked (%s)').format(fmtInt(tot), fmtInt(blk), tot ? (100 * blk / tot).toFixed(1) + ' %' : '-'),
 				' · ', link(_('statistics')) ]),
-			row(_('Upstream answer time'), [ document.createTextNode(avg != null ? _('%d ms (mean of the DoH/DNS servers)').format(avg) : _('not measured yet')) ])
+			// hidden like on the statistics page (its checkbox, kept in this browser)
+			upShown() ? row(_('Upstream answer time'), [ document.createTextNode(avg != null ? _('%d ms (mean of the DoH/DNS servers)').format(avg) : _('not measured yet')) ]) : ''
 		]);
 	},
 
@@ -316,7 +339,7 @@ return view.extend({
 		var self = this, texts = [];
 		var failed = (st.list_status || []).filter(function(s) { return !s.ok; });
 		if (st.run_at && !st.run_ok)
-			texts.push(_('The list update of %s did not install new lists.').format(new Date(st.run_at * 1000).toLocaleString()) +
+			texts.push(_('The list update of %s did not install new lists.').format(liststatus.fmtTime(st.run_at)) +
 				(st.state === 'active' ? ' ' + _('The previous block set is still in use.') : ''));
 		if (failed.length) {
 			var named = failed.slice(0, 3).map(function(s) {
@@ -431,12 +454,14 @@ return view.extend({
 		return E([], [
 			E('table', { 'class': 'table' }, rows),
 			// same look as the note under the statistics: plain text without the theme's indent for the '?' sign
-			showUniq ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [
-				_('Unique: domains that no other block list has (allowlisted ones included).'),
-				liststatus.badge('warn', _('under 1% of the list: it adds almost nothing, switching it off loses little.'))
-			]) : '',
+			E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [
+				// the signs of the table, explained under it
+				liststatus.badge('ok', _('the list was loaded at the last update; the number is its entries (0: the list is empty, e.g. a local list with nothing in it).')),
+				showUniq ? E('div', {}, _('Unique: domains that no other block list has (allowlisted ones included).')) : '',
+				showUniq ? liststatus.badge('warn', _('under 1% of the list: it adds almost nothing, switching it off loses little.')) : ''
+			]),
 			st.lists_at ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' },
-				_('From the list update at %s.').format(new Date(st.lists_at * 1000).toLocaleString())) : ''
+				_('From the list update at %s.').format(liststatus.fmtTime(st.lists_at))) : ''
 		]);
 	},
 
@@ -468,8 +493,9 @@ return view.extend({
 
 	// one file with the lists, local allow/block lists, update schedule and start at boot
 	handleBackup: function() {
-		return Promise.all([ callStatus(), callGetSubs(), callGetLocal('allow'), callGetLocal('block') ]).then(function(r) {
-			var st = r[0], subs = r[1], allow = r[2], block = r[3];
+		return Promise.all([ callStatus(), callGetSubs(), callGetLocal('allow'), callGetLocal('block'),
+			L.resolveDefault(callGetDoh(), {}), L.resolveDefault(callGetStats(), {}) ]).then(function(r) {
+			var st = r[0], subs = r[1], allow = r[2], block = r[3], doh = r[4], stats = r[5];
 			if (!subs.subscriptions || typeof allow.text !== 'string' || typeof block.text !== 'string')
 				throw new Error(subs.error || allow.error || block.error || _('could not read the settings'));
 			var now = new Date();
@@ -488,6 +514,11 @@ return view.extend({
 				'allowlist': allow.text,
 				'blocklist': block.text
 			};
+			// the switches of the Overview and Statistics pages, where this router has them
+			if (doh.available)
+				data.doh_block = doh.state === 'on' || doh.state === 'partial';
+			if (stats.available && [ 'off', 'counts', 'log' ].indexOf(stats.mode || 'off') >= 0)
+				data.statistics = stats.mode || 'off';
 			var url = URL.createObjectURL(new Blob([ JSON.stringify(data, null, 2) + '\n' ], { 'type': 'application/json' }));
 			var a = E('a', { 'href': url, 'download': 'adblock-lean-plus-' + now.toISOString().slice(0, 10) + '.json', 'style': 'display:none' });
 			document.body.appendChild(a);
@@ -527,6 +558,10 @@ return view.extend({
 			_('Automatic update: %s').format(d.update_schedule) + (DAILY.test(d.update_schedule) ? '' : ' (' + _('custom schedule, will not be restored') + ')'),
 			_('Start at boot: %s').format(d.start_at_boot ? _('Yes') : _('No'))
 		];
+		if (d.doh_block !== undefined)
+			items.push(_('Block encrypted DNS bypass: %s').format(d.doh_block ? _('Yes') : _('No')));
+		if (d.statistics !== undefined)
+			items.push(_('Statistics: %s').format({ off: _('off'), counts: _('counters and top lists'), log: _('counters, top lists and query log') }[d.statistics]));
 		ui.showModal(_('Import settings'), [
 			E('p', {}, _('The current lists, allowlist and blocklist will be replaced by those in the file.')),
 			E('ul', {}, items.map(function(t) { return E('li', {}, document.createTextNode(t)); })),
@@ -564,6 +599,27 @@ return view.extend({
 		.then(function() {
 			if (d.start_at_boot !== !!st.enabled)
 				return step(_('Start at boot'), function() { return callAction(d.start_at_boot ? 'enable' : 'disable'); })();
+		})
+		// both restart dnsmasq in the background: one after the other, each waits until the router has finished
+		.then(function() {
+			if (d.doh_block === undefined)
+				return;
+			return L.resolveDefault(callGetDoh(), {}).then(function(doh) {
+				if (!doh.available || d.doh_block === (doh.state === 'on'))
+					return;
+				return step(_('Block encrypted DNS bypass'), function() { return callSetDoh(d.doh_block ? 1 : 0); })()
+					.then(function() { return waitIdle(callGetDoh); });
+			});
+		})
+		.then(function() {
+			if (d.statistics === undefined)
+				return;
+			return L.resolveDefault(callGetStats(), {}).then(function(stats) {
+				if (!stats.available || d.statistics === (stats.mode || 'off'))
+					return;
+				return step(_('Statistics'), function() { return callSetStats(d.statistics); })()
+					.then(function() { return waitIdle(callGetStats); });
+			});
 		})
 		.then(function() {
 			self.schedulePick = null;
@@ -698,7 +754,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Backup')),
 				E('p', { 'class': 'cbi-value-description' },
-					_('Saves or restores the lists, the local allowlist and blocklist, the update schedule and start at boot.')),
+					_('Saves or restores the lists, the local allowlist and blocklist, the update schedule, start at boot, the switch to block encrypted DNS bypass and the statistics setting.')),
 				E('input', { 'type': 'file', 'id': 'abl-import-file', 'accept': '.json,application/json', 'style': 'display:none',
 					'change': L.bind(this.handleImportFile, this) }),
 				E('div', { 'style': 'display:flex;gap:.5em;flex-wrap:wrap' }, [

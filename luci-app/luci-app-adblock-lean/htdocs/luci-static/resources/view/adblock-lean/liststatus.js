@@ -33,8 +33,32 @@ function reason(code) {
 	return _('processing failed');
 }
 
+// Times as LuCI shows them (Status → Overview, System log): 24 hours, the date as YYYY-MM-DD, in the router's time zone.
+// tz: the router's offset from UTC in seconds, from the backend (tz_offset); until it is known, the browser's own zone.
+var tz = null;
+function setTz(sec) {
+	if (sec !== undefined && sec !== null && sec !== '' && isFinite(+sec))
+		tz = +sec;
+}
+function two(n) { return (n < 10 ? '0' : '') + n; }
+// what: 'datetime' (2026-12-06 13:05:09), 'minute' (2026-12-06 13:05), 'time' (13:05:09), 'hm' (13:05), 'date' (2026-12-06), 'hour' (13, a number)
+function fmtTime(ts, what) {
+	var d = new Date((+ts + (tz === null ? 0 : tz)) * 1000), u = tz !== null;
+	var Y = u ? d.getUTCFullYear() : d.getFullYear(), M = (u ? d.getUTCMonth() : d.getMonth()) + 1, D = u ? d.getUTCDate() : d.getDate();
+	var h = u ? d.getUTCHours() : d.getHours(), m = u ? d.getUTCMinutes() : d.getMinutes(), s = u ? d.getUTCSeconds() : d.getSeconds();
+	var date = Y + '-' + two(M) + '-' + two(D);
+	switch (what) {
+		case 'hour': return h;
+		case 'hm': return two(h) + ':' + two(m);
+		case 'time': return two(h) + ':' + two(m) + ':' + two(s);
+		case 'date': return date;
+		case 'minute': return date + ' ' + two(h) + ':' + two(m);
+	}
+	return date + ' ' + two(h) + ':' + two(m) + ':' + two(s);
+}
+
 function when(ts) {
-	return new Date(ts * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+	return fmtTime(ts, 'minute');
 }
 
 // a round sign, a text and optional further lines (a text or an array of texts); the texts become text nodes. oneLine keeps a short text
@@ -57,6 +81,8 @@ return baseclass.extend({
 	key: key,
 	reason: reason,
 	badge: badge,
+	setTz: setTz,
+	fmtTime: fmtTime,
 
 	// the router's list_status array as a map by list address
 	map: function(list) {

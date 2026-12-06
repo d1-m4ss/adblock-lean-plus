@@ -17,3 +17,5 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Syntax and tests with BusyBox
         run: docker run --rm -v "$PWD:/src:ro" "openwrt/rootfs:x86_64-${{ matrix.openwrt }}" /bin/sh /src/tools/ci.sh
+      - name: Web page logic (node, on the runner)
+        run: for t in luci-app/tests/test-*.js; do node "$t" || exit 1; done

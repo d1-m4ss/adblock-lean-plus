@@ -190,7 +190,13 @@ native_swap_in()
 	[ -f "${idx}.new" ] || return 0
 	"${ABL_ENGINE_BIN}" sum "${idx}.new" >/dev/null || { reg_fail "native engine: the new index does not verify."; rm -f "${idx}.new"; return 1; }
 	# the first swap of a run keeps the index that was in service; a retry must not replace it with a bad one
-	[ -f "${idx}" ] && [ ! -e "${idx}.bk" ] && { ln -f "${idx}" "${idx}.bk" 2>/dev/null || cp -p "${idx}" "${idx}.bk" || return 1; }
+	# (with its companion file: after a restore the old index still says which list blocked a name)
+	if [ -f "${idx}" ] && [ ! -e "${idx}.bk" ]
+	then
+		rm -f "${idx}.bk.src"
+		ln -f "${idx}" "${idx}.bk" 2>/dev/null || cp -p "${idx}" "${idx}.bk" || return 1
+		[ ! -f "${idx}.src" ] || ln -f "${idx}.src" "${idx}.bk.src" 2>/dev/null || cp -p "${idx}.src" "${idx}.bk.src" || :
+	fi
 	chmod 0644 "${idx}.new"
 	# the companion file goes first: the filter takes it with the index it names (one that names another index is ignored)
 	if [ -f "${idx}.new.src" ]
@@ -214,13 +220,14 @@ native_restore()
 	idx="$(native_index_path "${1}")" || return 1
 	rm -f "${idx}.new" "${idx}.new.src"
 	[ -f "${idx}.bk" ] || return 1
+	if [ -f "${idx}.bk.src" ]; then mv -f "${idx}.bk.src" "${idx}.src" || rm -f "${idx}.src"; else rm -f "${idx}.src"; fi
 	mv -f "${idx}.bk" "${idx}" || return 1
 	[ -S "${ABL_ENGINE_SOCK}" ] || return 0
 	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
 	"${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" reload "${sum}" >/dev/null
 }
 
-native_drop_bk() { local idx; idx="$(native_index_path "${1}")" && rm -f "${idx}.bk" "${idx}.new" "${idx}.new.src"; }
+native_drop_bk() { local idx; idx="$(native_index_path "${1}")" && rm -f "${idx}.bk" "${idx}.bk.src" "${idx}.new" "${idx}.new.src"; }
 
 # 1: set ID. The filter runs the index that is on disk, and a name that only the index blocks is blocked through dnsmasq.
 native_health()

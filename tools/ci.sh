@@ -19,5 +19,13 @@ do
 	sh "${t}" || rv=1
 done
 
+# the web pages' own logic (node, where there is one: not on a router)
+for t in luci-app/tests/test-*.js
+do
+	[ -f "${t}" ] || continue
+	echo "== ${t}"
+	if command -v node >/dev/null 2>&1; then node "${t}" || rv=1; else echo "skipped: no node"; fi
+done
+
 [ "${rv}" = 0 ] && echo "ALL PASSED" || echo "FAILED"
 exit "${rv}"

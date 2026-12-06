@@ -137,7 +137,7 @@ gen2() { # builds <index>.new from the lines given
 gen2 one.test; check "gen v1" "${?}" "0"
 # first install: no previous index; the filter is started by hand (the init script is not part of this test)
 "${BIN}" sum "${IDX}.new" >/dev/null
-cp "${IDX}.new" "${T}/v1.idx"; mv "${IDX}.new" "${IDX}"
+cp "${IDX}.new" "${T}/v1.idx"; mv "${IDX}.new" "${IDX}"; mv "${IDX}.new.src" "${IDX}.src"
 "${BIN}" serve --listen "127.0.0.1:${PORT}" --index "${IDX}" --upstream 127.0.0.1:9 --control "${ABL_ENGINE_SOCK}" \
 	--marker "${T}/opening" --state "${T}/state" --leases "${T}/none" > "${T}/serve.log" 2>&1 &
 SPID=${!}
@@ -151,12 +151,16 @@ native_health 01; check "health: filter runs this index and blocks the canary" "
 gen2 one.test two.test; native_swap_in 01; check "swap_in rv" "${?}" "0"
 check "v2 blocks two.test at once (synchronous reload)" "$(blocked two.test)" "blocked"
 check "the previous index is kept as .bk" "$(cmp -s "${IDX}.bk" "${T}/v1.idx" && echo same)" "same"
+check "swap_in moved the companion file in" "$("${BIN}" check --index "${IDX}" --list two.test)" "blocked list:1"
+check "the previous companion file is kept as .bk.src" "$("${BIN}" check --index "${IDX}.bk" 2>/dev/null; [ -f "${IDX}.bk.src" ] && echo kept)" "unlisted
+kept"
 check "pointer file for the init script" "$(cat "${ABL_ENGINE_INDEX_PTR}")" "${IDX}"
 native_health 01; check "health after swap" "${?}" "0"
 native_restore 01; check "restore rv" "${?}" "0"
 check "after restore two.test is no longer blocked" "$(nb "$(blocked two.test)")" "not-blocked"
 check "after restore one.test still blocked" "$(blocked one.test)" "blocked"
 check "no .bk left after restore" "$([ -e "${IDX}.bk" ] && echo left || echo gone)" "gone"
+check "restore brought the old companion file back" "$("${BIN}" check --index "${IDX}" --list one.test; [ -e "${IDX}.bk.src" ] && echo left)" "blocked list:1"
 
 # stop: the filter forwards everything; the next swap (or resume) brings blocking back
 ABL_ENGINE_UCI_SAVED="${T}/saved"; : > "${ABL_ENGINE_UCI_SAVED}"

@@ -418,6 +418,16 @@ server_name() {
 }
 
 # the statistics: settings, the last 24 hours, top lists, answer times
+# the router's offset from UTC in seconds (date +%z: +0200, -0330): the pages show times in the router's zone
+json_tz() {
+	local z s h m
+	z=$(date +%z 2>/dev/null)
+	case "$z" in [+-][0-9][0-9][0-9][0-9]) ;; *) return 0 ;; esac
+	s=${z%????}; h=${z#?}; m=${h#??}; h=${h%??}
+	[ "$s" = - ] || s=''
+	json_add_int tz_offset "${s}$(( ${h#0} * 3600 + ${m#0} * 60 ))"
+}
+
 m_get_stats() {
 	local out kv k v
 	json_init
@@ -435,6 +445,7 @@ m_get_stats() {
 	json_add_boolean running "$(stats_running && echo 1 || echo 0)"
 	json_add_string switch_log "$(tail -n 5 "$STATS_LOG" 2>/dev/null)"
 	json_add_int now "$(date +%s)"
+	json_tz
 	case "$(printf '%s\n' "$out" | sed -n 's/^mode=//p')" in counts|log) ;; *) json_dump; return ;; esac
 	out=$(sh "$STATS_SCRIPT" summary 2>/dev/null)
 	# json_* inside a pipe would be lost: the lists are built from here-documents
@@ -577,6 +588,7 @@ m_status() {
 	json_add_int allow_entries "$( [ "$state" = active ] && [ -n "$f" ] && allow_count "$f" || echo 0)"
 	json_add_int updated "$ts"
 	json_add_int now "$(date +%s)"
+	json_tz
 	json_add_boolean dnsmasq_running "$(pidof dnsmasq >/dev/null && echo 1 || echo 0)"
 	json_add_string cron "$(crontab -l 2>/dev/null | grep -m1 'adblock-lean' | awk '{print $1,$2,$3,$4,$5}')"
 	json_add_string upd_schedule "$(cfg_get "$GLOBAL_CFG" upd_schedule)"
@@ -702,6 +714,7 @@ m_get_subscriptions() {
 	done < "$SUBS_FILE"
 	json_close_array
 	json_list_status
+	json_tz
 	json_dump
 }
 
