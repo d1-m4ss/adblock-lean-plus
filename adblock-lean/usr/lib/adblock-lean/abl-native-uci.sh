@@ -43,7 +43,18 @@ status)
 	[ "$(general)" = "${FILTER}" ] && echo applied || echo "not applied"
 	;;
 apply)
-	[ "$(general)" = "${FILTER}" ] && { echo "already applied"; exit 0; }
+	if [ "$(general)" = "${FILTER}" ]; then
+		# applied by an earlier version: only dnsmasq's own cache is still to be given up
+		[ -s "${CSAVED}" ] && { echo "already applied"; exit 0; }
+		cs="$(P -q get abldhcp.@dnsmasq[0].cachesize)"
+		[ "${cs}" = 0 ] && { echo "already applied"; exit 0; }
+		printf '%s\n' "${cs:--}" > "${CSAVED}.tmp" && mv -f "${CSAVED}.tmp" "${CSAVED}" || die "can not write ${CSAVED}"
+		P set abldhcp.@dnsmasq[0].cachesize=0 || die "can not set cachesize"
+		# shellcheck disable=SC2046
+		set_list $(domain_specific) $(general)
+		echo "applied (cachesize moved)"; exit 0
+	fi
+	[ "$(P -q get abldhcp.@dnsmasq[0].dnssec)" = 1 ] && die "dnssec is on: dnsmasq needs its cache then"
 	[ -x "${BIN}" ] && "${BIN}" --version >/dev/null 2>&1 || die "binary ${BIN} is missing or does not run: refusing to point dnsmasq at the filter"
 	[ "$(P -q get abldhcp.@dnsmasq[0].noresolv)" = 1 ] || die "noresolv is not 1: resolvers of the ISP would bypass the filter"
 	case "$(R -q get https-dns-proxy.config.dnsmasq_config_update)" in ''|-) ;; *) die "https-dns-proxy.config.dnsmasq_config_update is not '-': it would rewrite the server list" ;; esac
@@ -58,7 +69,8 @@ apply)
 	for s in ${gen}; do printf '%s\n' "${s}" | sed 's/#/:/'; done > "${UPS}.tmp" && mv -f "${UPS}.tmp" "${UPS}" || die "can not write ${UPS}"
 	# dnsmasq keeps no cache of its own: the filter has one, and an answer cached before a list update must not outlive it
 	cs="$(P -q get abldhcp.@dnsmasq[0].cachesize)"
-	printf '%s\n' "${cs:--}" > "${CSAVED}.tmp" && mv -f "${CSAVED}.tmp" "${CSAVED}" || die "can not write ${CSAVED}"
+	# a value saved earlier is the original one (a second apply would find our 0)
+	[ -s "${CSAVED}" ] || { printf '%s\n' "${cs:--}" > "${CSAVED}.tmp" && mv -f "${CSAVED}.tmp" "${CSAVED}" || die "can not write ${CSAVED}"; }
 	P set abldhcp.@dnsmasq[0].cachesize=0 || die "can not set cachesize"
 	# shellcheck disable=SC2046
 	set_list $(domain_specific) "${FILTER}"

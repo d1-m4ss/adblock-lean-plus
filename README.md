@@ -499,6 +499,8 @@ index of 8 bytes per name, cache, upstream choice, statistics) → DoH proxies. 
   inside a rollback window, see the guarded wrapper of your workflow).
 - **Allowed only when:** one blockset, one dnsmasq instance, `noresolv=1`, `https-dns-proxy.dnsmasq_config_update` empty or `-`,
   no other common `server` entries. Otherwise the engine stays `dnsmasq` and says why.
+- `apply` also sets dnsmasq `cachesize` to 0 (the filter has the cache; `revert` puts the old value back) and refuses with `dnssec` on.
+  Restarting the filter (statistics on/off, an update of the binary) is a short outage of DNS: dnsmasq has no cache to cover it.
 - **Statistics** (LuCI pages, query log) come from the filter instead of the collector.
 - **Stop / Pause** make the filter forward everything; **Start / Resume** bring blocking back.
 - **Back to dnsmasq:** `sh /usr/lib/adblock-lean/abl-native-uci.sh revert` (also done by `disable`, `uninstall` and, with no

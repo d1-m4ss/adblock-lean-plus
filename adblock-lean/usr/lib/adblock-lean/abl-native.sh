@@ -32,6 +32,7 @@ native_unusable_reason()
 	[ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = 1 ] || { echo "dnsmasq option noresolv is not 1: the ISP resolvers would bypass the filter"; return 1; }
 	case "$(uci -q get https-dns-proxy.config.dnsmasq_config_update)" in ''|-) ;; *) echo "https-dns-proxy.config.dnsmasq_config_update is not '-': it would rewrite the server list"; return 1; esac
 	# the general servers (not '/domain/ip' ones) must be the filter alone
+	[ "$(uci -q get dhcp.@dnsmasq[0].dnssec)" != 1 ] || { echo "dnsmasq option dnssec is on: it needs its own cache, which the native engine turns off"; return 1; }
 	local servers s general=
 	servers="$(uci -q get dhcp.@dnsmasq[0].server)"
 	for s in ${servers}; do case "${s}" in /*) ;; *) general="${general:+${general} }${s}" ;; esac; done
