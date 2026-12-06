@@ -14,9 +14,10 @@ var callQuerylog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_query
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text' ], expect: { '': {} } });
 
-var C_ALLOWED = '#5b8def', C_BLOCKED = '#e5534b', C_TIME = '#8a8f98';
+var C_ALLOWED = '#5b8def', C_BLOCKED = '#e5534b', C_TIME = '#8a8f98', C_CACHE = '#3a9a5b';
+var C_UP = [ '#2b7de9', '#d98e04', '#8e6bd1', '#1f9d8f' ]; // one colour per upstream server
 var RESULT = {
-	b: [ C_BLOCKED, _('Blocked') ], c: [ '#3a9a5b', _('Cache') ], f: [ C_ALLOWED, _('Forwarded') ],
+	b: [ C_BLOCKED, _('Blocked') ], c: [ C_CACHE, _('Cache') ], f: [ C_ALLOWED, _('Forwarded') ],
 	l: [ C_TIME, _('Local') ], o: [ C_TIME, _('Other') ]
 };
 
@@ -38,7 +39,7 @@ function when(ts, now) {
 // big number first (the share), the count small under it; rgb: the colour of the query log rows of the same kind
 function tile(label, value, sub, rgb) {
 	var bg = rgb ? 'background:rgba(' + rgb + ',.10);box-shadow:inset 3px 0 0 rgb(' + rgb + ');' : '';
-	return E('div', { 'style': bg + 'flex:1;min-width:9em;padding:.6em .8em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
+	return E('div', { 'style': bg + 'flex:1;min-width:7.5em;padding:.6em .8em;border:1px solid rgba(128,128,128,.25);border-radius:6px' }, [
 		E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(label) ]),
 		E('div', { 'style': 'font-size:170%;font-weight:bold;line-height:1.2' }, [ T(value) ]),
 		sub ? E('div', { 'style': 'font-size:85%;opacity:.75' }, [ T(sub) ]) : ''
@@ -68,11 +69,12 @@ function niceMax(v) {
 // 24 hourly slots, oldest left, the current (not yet complete) hour at the right. Every slot: { ts, title, parts: [[value, colour]],
 // value (line only) }. kind 'bars': parts stacked; kind 'line': value in ms, null for an hour without data.
 // The axes carry the time (a label every 3 hours) and the values, the title of a slot says what it is.
-function chart(slots, kind, unit) {
+// kind 'bars': slot.parts = [[value, colour]...] stacked; 'line': slot.value; 'lines': slot.values[k] drawn in cols[k] (null: no data)
+function chart(slots, kind, unit, cols) {
 	var W = 720, H = kind === 'bars' ? 190 : 150, L = 44, R = 10, Tp = 8, B = 22, pw = W - L - R, ph = H - Tp - B;
 	var max = 0;
 	slots.forEach(function(s) {
-		var t = kind === 'bars' ? s.parts.reduce(function(a, p) { return a + p[0]; }, 0) : (s.value || 0);
+		var t = kind === 'bars' ? s.parts.reduce(function(a, p) { return a + p[0]; }, 0) : kind === 'lines' ? Math.max.apply(null, [ 0 ].concat(s.values.map(function(v) { return v || 0; }))) : (s.value || 0);
 		max = Math.max(max, t);
 	});
 	var top = niceMax(max), n = slots.length, sw = pw / n, kids = [];
@@ -90,7 +92,7 @@ function chart(slots, kind, unit) {
 		}
 	});
 	kids.push(svgText(W - R, H - 6, _('now'), { 'text-anchor': 'end', 'font-weight': 'bold' }));
-	var prev = null;
+	var prev = null, prevs = [];
 	slots.forEach(function(s, i) {
 		var x = L + i * sw, t = svg('title'); t.appendChild(document.createTextNode(s.title));
 		if (kind === 'bars') {
@@ -102,6 +104,18 @@ function chart(slots, kind, unit) {
 			// a wide invisible target keeps the tooltip reachable for a tiny bar
 			g.appendChild(svg('rect', { x: x, y: Tp, width: sw, height: ph, fill: 'transparent' }));
 			kids.push(g);
+		} else if (kind === 'lines') {
+			var cxs = x + sw / 2, gs = svg('g', {}, [ t ]);
+			s.values.forEach(function(v, k) {
+				if (v == null) { prevs[k] = null; return; }
+				var cys = y(v);
+				if (prevs[k]) kids.push(svg('line', { x1: prevs[k][0], y1: prevs[k][1], x2: cxs, y2: cys, stroke: cols[k], 'stroke-width': 2 }));
+				gs.appendChild(svg('circle', { cx: cxs, cy: cys, r: 3.5, fill: cols[k] }));
+				prevs[k] = [ cxs, cys ];
+			});
+			// a wide invisible target keeps the tooltip reachable
+			gs.appendChild(svg('rect', { x: x, y: Tp, width: sw, height: ph, fill: 'transparent' }));
+			kids.push(gs);
 		} else if (s.value != null) {
 			var cx = x + sw / 2, cy = y(s.value);
 			if (prev) kids.push(svg('line', { x1: prev[0], y1: prev[1], x2: cx, y2: cy, stroke: C_TIME, 'stroke-width': 2 }));
@@ -172,10 +186,27 @@ return view.extend({
 		for (var t = h0 - 23 * 3600; t <= h0; t += 3600) {
 			var h = by[t] || [ t, 0, 0, 0, 0 ];
 			if (h[1] > 0 && (!peak || h[1] > peak.total)) peak = { ts: t, total: h[1] };
-			slots.push({ ts: t, parts: [ [ h[2], C_BLOCKED ], [ h[1] - h[2], C_ALLOWED ] ],
-				title: '%s–%s: %s %s, %s %s'.format(hhmm(t), hhmm(t + 3600), fmtInt(h[1]), _('queries'), fmtInt(h[2]), _('blocked')) });
+			slots.push({ ts: t, parts: [ [ h[2], C_BLOCKED ], [ h[3], C_CACHE ], [ Math.max(0, h[1] - h[2] - h[3]), C_ALLOWED ] ],
+				title: '%s–%s: %s %s — %s %s (%s), %s %s, %s %s'.format(hhmm(t), hhmm(t + 3600), fmtInt(h[1]), _('queries'),
+					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('from cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), _('forwarded')) });
 			lslots.push({ ts: t, value: lat[t] != null ? lat[t] : null, title: '%s–%s: %s'.format(hhmm(t), hhmm(t + 3600), lat[t] != null ? lat[t] + ' ms' : _('no data')) });
 		}
+		// one line per upstream server when the filter keeps them (hourly mean of each), else the single mean line
+		var names = [], ser = {};
+		(st.upstream_series || []).forEach(function(r) { if (names.indexOf(r[0]) < 0) names.push(r[0]); (ser[r[0]] = ser[r[0]] || {})[r[1]] = r[2]; });
+		var label = {}, lastms = {};
+		(st.upstream || []).forEach(function(u) { label[u[0]] = u[4] || u[0]; lastms[u[0]] = u[1]; });
+		var hid = this.hidden = this.hidden || {}, shown = names.filter(function(n) { return !hid[n]; });
+		var mslots = [];
+		if (names.length) for (var t2 = h0 - 23 * 3600; t2 <= h0; t2 += 3600) {
+			mslots.push({ ts: t2, values: shown.map(function(n) { return ser[n][t2] != null ? ser[n][t2] : null; }),
+				title: hhmm(t2) + '–' + hhmm(t2 + 3600) + ': ' + (shown.length ? shown.map(function(n) { return '%s %s'.format(label[n] || n, ser[n][t2] != null ? ser[n][t2] + ' ms' : '–'); }).join(', ') : _('no data')) });
+		}
+		var self = this, upLegend = names.length ? E('div', { 'style': 'font-size:85%;margin:.2em 0 .3em 0' }, names.map(function(n, k) {
+			return E('a', { 'href': '#', 'title': _('Click to show or hide this server'), 'style': 'margin-right:1em;text-decoration:none;color:inherit;white-space:nowrap;opacity:' + (hid[n] ? .4 : 1),
+				'click': function(ev) { ev.preventDefault(); hid[n] = !hid[n]; dom.content(document.getElementById('abl-stats-day'), self.renderDay(st)); } },
+				[ E('span', { 'style': 'color:' + C_UP[k % C_UP.length] }, '■ '), T('%s: %s'.format(label[n] || n, lastms[n] != null ? lastms[n] + ' ms' : '–')) ]);
+		})) : '';
 		var up = st.upstream || [], used = up.filter(function(u) { return u[2] > 0; });
 		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
 		return E([], [
@@ -184,16 +215,18 @@ return view.extend({
 				tile(_('Blocked'), pct(blk, tot), _('%s queries').format(fmtInt(blk)), '229,83,75'),
 				tile(_('Allowed'), pct(tot - blk, tot), _('%s queries').format(fmtInt(tot - blk)), '91,141,239'),
 				tile(_('From cache'), pct(cac, tot), _('%s queries').format(fmtInt(cac)), '58,154,91'),
+				st.local_us != null ? tile(_('Local answer'), st.local_us < 1000 ? st.local_us + ' µs' : (st.local_us / 1000).toFixed(1) + ' ms', _('blocked and cached answers')) : '',
 				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of the DoH/DNS servers'))
 			]),
 			E('h4', {}, _('Queries per hour')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(peak ? _('One bar is one hour; the last bar is the current hour so far. Busiest hour: %s queries at %s.').format(fmtInt(peak.total), hhmm(peak.ts)) : _('One bar is one hour; the last bar is the current hour so far.')) ]),
-			legend([ [ C_ALLOWED, _('allowed') ], [ C_BLOCKED, _('blocked') ] ]),
+			legend([ [ C_ALLOWED, _('forwarded') ], [ C_CACHE, _('from cache') ], [ C_BLOCKED, _('blocked') ] ]),
 			chart(slots, 'bars', _('queries')),
 			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]),
-			chart(lslots, 'line', 'ms'),
-			used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
+			names.length ? upLegend : '',
+			names.length ? chart(mslots, 'lines', 'ms', shown.map(function(n) { return C_UP[names.indexOf(n) % C_UP.length]; })) : chart(lslots, 'line', 'ms'),
+			names.length ? '' : used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
 			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
 				E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, E('em', {}, _('No answer times yet: dnsmasq reports them every few minutes while this page is open.')))

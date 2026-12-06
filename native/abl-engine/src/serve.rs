@@ -313,9 +313,14 @@ impl State {
         }
     }
 
-    fn rec(&self, q: &Query, res: Res) {
+    /// `t0`: when the filter took the query; the time to a local answer (block, cache) is kept for the statistics
+    fn rec(&self, q: &Query, res: Res, t0: Instant) {
         if let Some(st) = &self.stats {
-            st.record(now_secs(), q.client, q.qtype, &q.qname, res);
+            let now = now_secs();
+            st.record(now, q.client, q.qtype, &q.qname, res);
+            if res != Res::Forwarded {
+                st.local(now, t0.elapsed().as_micros() as u64);
+            }
         }
     }
 
@@ -413,6 +418,7 @@ impl State {
 
     /// Everything up to the upstream: Err(answer) when the filter itself answers, Ok((query, upstream query)) otherwise.
     fn prepare(&self, pkt: &[u8], tcp: bool) -> Result<(Query, Vec<u8>), Option<Vec<u8>>> {
+        let t0 = Instant::now();
         self.ctr.total.fetch_add(1, Relaxed);
         let Some(q) = dns::parse_query(pkt) else {
             self.ctr.malformed.fetch_add(1, Relaxed);
@@ -429,12 +435,12 @@ impl State {
         }
         if !self.paused.load(Relaxed) && idx.verdict(&q.qname) == Verdict::Block {
             self.ctr.blocked.fetch_add(1, Relaxed);
-            self.rec(&q, Res::Blocked);
+            self.rec(&q, Res::Blocked, t0);
             return Err(Some(dns::nxdomain(pkt, &q)));
         }
         if let Some(r) = self.cache_get(&q, pkt, tcp) {
             self.ctr.cached.fetch_add(1, Relaxed);
-            self.rec(&q, Res::Cached);
+            self.rec(&q, Res::Cached, t0);
             return Err(Some(r));
         }
         let uq = dns::upstream_query(pkt, &q);
@@ -446,7 +452,7 @@ impl State {
         match resp {
             Some(mut r) => {
                 self.ctr.forwarded.fetch_add(1, Relaxed);
-                self.rec(q, Res::Forwarded);
+                self.rec(q, Res::Forwarded, Instant::now());
                 if !tcp {
                     self.cache_put(q, &r);
                 }

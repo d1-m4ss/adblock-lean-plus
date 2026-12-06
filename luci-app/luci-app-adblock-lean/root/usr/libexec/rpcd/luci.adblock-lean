@@ -488,6 +488,18 @@ m_get_stats() {
 	$out
 	EOF
 	json_close_array
+	json_add_array upstream_series
+	while read -r k a b c; do
+		[ "$k" = upstream_hourly ] || continue
+		json_add_array; json_add_string '' "$a"; json_add_int '' "$b"; json_add_int '' "$c"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
+	read -r lu ln <<-EOF
+	$(printf '%s\n' "$out" | sed -n 's/^local_us //p')
+	EOF
+	[ -z "$lu" ] || { json_add_int local_us "$lu"; json_add_int local_n "${ln:-0}"; }
 	v=$(printf '%s\n' "$out" | sed -n 's/^upstream_age //p')
 	[ -z "$v" ] || json_add_int upstream_age "$v"
 	json_dump

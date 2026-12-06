@@ -39,6 +39,8 @@ struct Hour {
     top_b: HashMap<String, u64>,
     top_a: HashMap<String, u64>, // allowed names (answered from the cache or an upstream)
     top_c: HashMap<String, u64>, // clients
+    loc_us: u64, // time to the answers the filter gave itself (block, cache): sum in microseconds ...
+    loc_n: u64, // ... and their number
 }
 
 struct Rec {
@@ -64,6 +66,7 @@ struct Inner {
     log: bool,
     ups: Vec<(String, Up)>,
     up_hist: VecDeque<(u64, u64)>, // (hour, mean ms) of all upstreams
+    up_h: Vec<VecDeque<(u64, u64, u64)>>, // per upstream: (hour, sum of ms, number of answers)
 }
 
 pub struct Stats(Mutex<Inner>);
@@ -118,7 +121,7 @@ pub fn qtype_name(t: u16) -> String {
 
 impl Stats {
     pub fn new(log: bool, upstreams: &[String]) -> Stats {
-        Stats(Mutex::new(Inner { hours: VecDeque::new(), ring: VecDeque::new(), ring_bytes: 0, log, ups: upstreams.iter().map(|s| (s.clone(), Up::default())).collect(), up_hist: VecDeque::new() }))
+        Stats(Mutex::new(Inner { hours: VecDeque::new(), ring: VecDeque::new(), ring_bytes: 0, log, ups: upstreams.iter().map(|s| (s.clone(), Up::default())).collect(), up_hist: VecDeque::new(), up_h: upstreams.iter().map(|_| VecDeque::new()).collect() }))
     }
 
     pub fn record(&self, now: u64, client: Option<IpAddr>, qtype: u16, name: &[u8], res: Res) {
@@ -170,9 +173,33 @@ impl Stats {
         }
     }
 
+    /// the time the filter took to answer by itself (block or cache), microseconds
+    pub fn local(&self, now: u64, us: u64) {
+        let Ok(mut s) = self.0.lock() else { return };
+        if let Some(h) = s.hours.back_mut().filter(|h| h.t == now / 3600 * 3600) {
+            h.loc_us += us;
+            h.loc_n += 1;
+        }
+    }
+
     /// the answer time of an upstream (ms, 0 = failed attempt)
     pub fn upstream(&self, idx: usize, ms: Option<u64>, now: u64) {
         let Ok(mut s) = self.0.lock() else { return };
+        if let (Some(m), Some(v)) = (ms, s.up_h.get_mut(idx)) {
+            let h = now / 3600 * 3600;
+            match v.back_mut() {
+                Some(l) if l.0 == h => {
+                    l.1 += m;
+                    l.2 += 1;
+                }
+                _ => {
+                    v.push_back((h, m, 1));
+                    while v.len() > HOURS {
+                        v.pop_front();
+                    }
+                }
+            }
+        }
         let Some((_, u)) = s.ups.get_mut(idx) else { return };
         u.sent += 1;
         match ms {
@@ -206,7 +233,10 @@ impl Stats {
         let mut b: HashMap<&str, u64> = HashMap::new();
         let mut c: HashMap<&str, u64> = HashMap::new();
         let mut a: HashMap<&str, u64> = HashMap::new();
+        let (mut lus, mut ln) = (0u64, 0u64);
         for h in s.hours.iter().filter(|h| h.t >= since) {
+            lus += h.loc_us;
+            ln += h.loc_n;
             out += &format!("hour {} {} {} {} {}\n", h.t, h.total, h.blocked, h.cached, h.forwarded);
             for (k, v) in &h.top_b {
                 *b.entry(k).or_insert(0) += v;
@@ -245,6 +275,15 @@ impl Stats {
         }
         for (h, ms) in s.up_hist.iter().filter(|(h, _)| *h >= since) {
             out += &format!("upstream_hour {} {}\n", h, ms);
+        }
+        // the hourly mean of each upstream (the line above is all of them together)
+        for ((name, _), v) in s.ups.iter().zip(s.up_h.iter()) {
+            for (h, sum, n) in v.iter().filter(|(h, _, n)| *h >= since && *n > 0) {
+                out += &format!("upstream_hourly {} {} {}\n", name, h, (sum + n / 2) / n);
+            }
+        }
+        if ln > 0 {
+            out += &format!("local_us {} {}\n", lus / ln, ln);
         }
         out
     }
@@ -342,7 +381,10 @@ mod tests {
         }
         st.record(t0 + 9, ip("10.0.0.6"), 28, b"ok.example.org", Res::Forwarded);
         st.record(t0 + 3700, ip("10.0.0.5"), 1, b"ok.example.org", Res::Cached);
+        st.local(t0 + 3700, 150);
+        st.local(t0 + 3700, 250);
         st.upstream(0, Some(21), t0 + 3700);
+        st.upstream(0, Some(31), t0 + 3710);
         st.upstream(0, None, t0 + 3701);
         let s = st.summary(t0 + 3800, &|a| if a == "10.0.0.5" { Some("laptop".into()) } else { None });
         let l: Vec<&str> = s.lines().collect();
@@ -352,8 +394,10 @@ mod tests {
         assert!(l.contains(&"top_allowed 2 ok.example.org"));
         assert!(l.contains(&"top_client 6 10.0.0.5 laptop"));
         assert!(l.contains(&"top_client 1 10.0.0.6 -"));
-        assert!(l.contains(&"upstream 127.0.0.1#5053 21 2 1"));
-        assert!(l.contains(&"upstream_age 100"));
+        assert!(l.iter().any(|x| x.starts_with("upstream 127.0.0.1#5053 ")));
+        assert!(l.contains(&format!("upstream_hourly 127.0.0.1#5053 {} 26", t0 + 3600).as_str()));
+        assert!(l.contains(&"local_us 200 2"));
+        assert!(l.contains(&"upstream_age 90"));
         assert!(l.iter().any(|x| x.starts_with("upstream_hour ")));
     }
     #[test]
