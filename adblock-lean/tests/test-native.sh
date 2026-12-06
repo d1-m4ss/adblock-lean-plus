@@ -103,7 +103,7 @@ check "allow_stats" "$(cat "${T}/proc/allow_stats")" "1"
 check "uniq_stats lists unique counts" "$(sort "${T}/proc/uniq_stats" | tr '\n' ' ')" "1 3 2 2 "
 check "dnsmasq file has the test domain" "$(grep -c "^address=/01-${ABL_TEST_DOM_BASE}/#\$" "${T}/out.conf")" "1"
 check "dnsmasq file: no server line (the upstream is in uci)" "$(grep -c '^server=' "${T}/out.conf")" "0"
-check "dnsmasq file: no cache, client subnet for the filter" "$(grep -c '^cache-size=0$\|^add-subnet=32,128$' "${T}/out.conf")" "2"
+check "dnsmasq file: no cache, client subnet for the filter" "$(grep -c '^cache-size=0$\|^add-subnet=32,64$' "${T}/out.conf")" "2"
 mkdir -p /var/etc; printf 'cache-size=1000\nno-resolv\n' > /var/etc/dnsmasq.conf.test
 native_conf_has cache-size; check "own cache-size in dnsmasq's config is seen" "${?}" "0"
 native_conf_has add-subnet; check "no add-subnet there" "${?}" "1"

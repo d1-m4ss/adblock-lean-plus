@@ -454,6 +454,14 @@ m_get_stats() {
 	$out
 	EOF
 	json_close_array
+	json_add_array top_allowed
+	while read -r k a b; do
+		[ "$k" = top_allowed ] || continue
+		json_add_array; json_add_string '' "$b"; json_add_int '' "$a"; json_close_array
+	done <<-EOF
+	$out
+	EOF
+	json_close_array
 	json_add_array top_clients
 	while read -r k a b c; do
 		[ "$k" = top_client ] || continue

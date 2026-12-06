@@ -37,6 +37,7 @@ struct Hour {
     cached: u64,
     forwarded: u64,
     top_b: HashMap<String, u64>,
+    top_a: HashMap<String, u64>, // allowed names (answered from the cache or an upstream)
     top_c: HashMap<String, u64>, // clients
 }
 
@@ -126,6 +127,7 @@ impl Stats {
         if s.hours.back().map_or(true, |x| x.t != h) {
             if let Some(last) = s.hours.back_mut() {
                 keep_top(&mut last.top_b, KEEP_B);
+                keep_top(&mut last.top_a, KEEP_B);
                 keep_top(&mut last.top_c, KEEP_C);
             }
             s.hours.push_back(Hour { t: h, ..Default::default() });
@@ -143,8 +145,12 @@ impl Stats {
                     *cur.top_b.entry(name.clone()).or_insert(0) += 1;
                 }
             }
-            Res::Cached => cur.cached += 1,
-            Res::Forwarded => cur.forwarded += 1,
+            Res::Cached | Res::Forwarded => {
+                if res == Res::Cached { cur.cached += 1 } else { cur.forwarded += 1 }
+                if cur.top_a.len() < NAMES_NOW || cur.top_a.contains_key(&name) {
+                    *cur.top_a.entry(name.clone()).or_insert(0) += 1;
+                }
+            }
         }
         if let Some(c) = client {
             let k = c.to_string();
@@ -199,6 +205,7 @@ impl Stats {
         let mut out = String::new();
         let mut b: HashMap<&str, u64> = HashMap::new();
         let mut c: HashMap<&str, u64> = HashMap::new();
+        let mut a: HashMap<&str, u64> = HashMap::new();
         for h in s.hours.iter().filter(|h| h.t >= since) {
             out += &format!("hour {} {} {} {} {}\n", h.t, h.total, h.blocked, h.cached, h.forwarded);
             for (k, v) in &h.top_b {
@@ -206,6 +213,9 @@ impl Stats {
             }
             for (k, v) in &h.top_c {
                 *c.entry(k).or_insert(0) += v;
+            }
+            for (k, v) in &h.top_a {
+                *a.entry(k).or_insert(0) += v;
             }
         }
         let top = |m: HashMap<&str, u64>, n: usize| -> Vec<(u64, String)> {
@@ -216,6 +226,9 @@ impl Stats {
         };
         for (n, name) in top(b, 10) {
             out += &format!("top_blocked {} {}\n", n, name);
+        }
+        for (n, name) in top(a, 10) {
+            out += &format!("top_allowed {} {}\n", n, name);
         }
         for (n, addr) in top(c, 5) {
             out += &format!("top_client {} {} {}\n", n, addr, host(&addr).map(|h| esc(h.as_bytes())).unwrap_or_else(|| "-".into()));
@@ -336,6 +349,7 @@ mod tests {
         assert_eq!(l[0], format!("hour {} 6 5 0 1", t0));
         assert_eq!(l[1], format!("hour {} 1 0 1 0", t0 + 3600));
         assert!(l.contains(&"top_blocked 5 ads.example.com"));
+        assert!(l.contains(&"top_allowed 2 ok.example.org"));
         assert!(l.contains(&"top_client 6 10.0.0.5 laptop"));
         assert!(l.contains(&"top_client 1 10.0.0.6 -"));
         assert!(l.contains(&"upstream 127.0.0.1#5053 21 2 1"));

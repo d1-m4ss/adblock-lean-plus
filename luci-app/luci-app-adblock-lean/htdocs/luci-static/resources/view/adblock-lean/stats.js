@@ -43,22 +43,76 @@ function tile(label, value, sub) {
 	]);
 }
 
-// 24 columns, one per hour, oldest left; parts: [[value, colour], ...] stacked from the bottom
-function bars(slots, height, title) {
-	var max = 1;
-	slots.forEach(function(s) { var t = 0; s.parts.forEach(function(p) { t += p[0]; }); max = Math.max(max, t); });
-	return E('div', {}, [
-		E('div', { 'style': 'display:flex;align-items:flex-end;gap:2px;height:' + height + 'px;border-bottom:1px solid rgba(128,128,128,.4)' },
-			slots.map(function(s) {
-				return E('div', { 'title': s.title, 'style': 'flex:1;display:flex;flex-direction:column-reverse;height:100%' },
-					s.parts.map(function(p) {
-						return E('div', { 'style': 'height:' + (100 * p[0] / max) + '%;background:' + p[1] + ';min-height:' + (p[0] ? 1 : 0) + 'px' });
-					}));
-			})),
-		E('div', { 'style': 'display:flex;justify-content:space-between;font-size:80%;opacity:.7' }, [
-			E('span', {}, [ T(slots.length ? hhmm(slots[0].ts) : '') ]), E('span', {}, [ T(title) ]), E('span', {}, [ T(_('now')) ])
-		])
-	]);
+var NS = 'http://www.w3.org/2000/svg';
+function svg(name, attrs, kids) {
+	var e = document.createElementNS(NS, name);
+	Object.keys(attrs || {}).forEach(function(k) { e.setAttribute(k, attrs[k]); });
+	(kids || []).forEach(function(c) { e.appendChild(c); });
+	return e;
+}
+function svgText(x, y, txt, attrs) {
+	var e = svg('text', Object.assign({ x: x, y: y, 'font-size': 11, fill: 'currentColor', 'fill-opacity': .7 }, attrs || {}));
+	e.appendChild(document.createTextNode(txt));
+	return e;
+}
+// a round top for the axis: 1, 2, 5 times a power of ten
+function niceMax(v) {
+	if (v <= 1) return 1;
+	var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), f = v / p;
+	// steps that keep the half-way label a whole number: 1 2 4 6 8 10 (x power of ten)
+	return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 4 ? 4 : f <= 6 ? 6 : f <= 8 ? 8 : 10) * p;
+}
+
+// 24 hourly slots, oldest left, the current (not yet complete) hour at the right. Every slot: { ts, title, parts: [[value, colour]],
+// value (line only) }. kind 'bars': parts stacked; kind 'line': value in ms, null for an hour without data.
+// The axes carry the time (a label every 3 hours) and the values, the title of a slot says what it is.
+function chart(slots, kind, unit) {
+	var W = 720, H = kind === 'bars' ? 190 : 150, L = 44, R = 10, Tp = 8, B = 22, pw = W - L - R, ph = H - Tp - B;
+	var max = 0;
+	slots.forEach(function(s) {
+		var t = kind === 'bars' ? s.parts.reduce(function(a, p) { return a + p[0]; }, 0) : (s.value || 0);
+		max = Math.max(max, t);
+	});
+	var top = niceMax(max), n = slots.length, sw = pw / n, kids = [];
+	var y = function(v) { return Tp + ph - ph * v / top; };
+	[ 0, .5, 1 ].forEach(function(f) {
+		var v = top * f, yy = y(v);
+		kids.push(svg('line', { x1: L, x2: W - R, y1: yy, y2: yy, stroke: 'currentColor', 'stroke-opacity': f === 0 ? .5 : .15 }));
+		kids.push(svgText(L - 5, yy + 4, fmtInt(Math.round(v)), { 'text-anchor': 'end' }));
+	});
+	slots.forEach(function(s, i) {
+		var x = L + i * sw, hour = new Date(s.ts * 1000).getHours();
+		if (hour % 3 === 0) {
+			kids.push(svg('line', { x1: x + sw / 2, x2: x + sw / 2, y1: Tp + ph, y2: Tp + ph + 4, stroke: 'currentColor', 'stroke-opacity': .5 }));
+			kids.push(svgText(x + sw / 2, H - 6, hhmm(s.ts), { 'text-anchor': 'middle' }));
+		}
+	});
+	kids.push(svgText(W - R, H - 6, _('now'), { 'text-anchor': 'end', 'font-weight': 'bold' }));
+	var prev = null;
+	slots.forEach(function(s, i) {
+		var x = L + i * sw, t = svg('title'); t.appendChild(document.createTextNode(s.title));
+		if (kind === 'bars') {
+			var yy = Tp + ph, g = svg('g', {}, [ t ]);
+			s.parts.forEach(function(p) {
+				var h = ph * p[0] / top;
+				if (p[0] > 0) { yy -= h; g.appendChild(svg('rect', { x: x + 1.5, y: yy, width: Math.max(1, sw - 3), height: Math.max(1, h), fill: p[1] })); }
+			});
+			// a wide invisible target keeps the tooltip reachable for a tiny bar
+			g.appendChild(svg('rect', { x: x, y: Tp, width: sw, height: ph, fill: 'transparent' }));
+			kids.push(g);
+		} else if (s.value != null) {
+			var cx = x + sw / 2, cy = y(s.value);
+			if (prev) kids.push(svg('line', { x1: prev[0], y1: prev[1], x2: cx, y2: cy, stroke: C_TIME, 'stroke-width': 2 }));
+			kids.push(svg('g', {}, [ t, svg('circle', { cx: cx, cy: cy, r: 4, fill: C_TIME }) ]));
+			prev = [ cx, cy ];
+		} else prev = null;
+	});
+	return svg('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-width:760px;display:block' }, kids);
+}
+function legend(items) {
+	return E('div', { 'style': 'font-size:85%;margin:.2em 0 .3em 0' }, items.map(function(i) {
+		return E('span', { 'style': 'margin-right:1em' }, [ E('span', { 'style': 'color:' + i[0] }, '■ '), T(i[1]) ]);
+	}));
 }
 
 function table(head, rows, empty) {
@@ -107,12 +161,13 @@ return view.extend({
 		var now = st.now, h0 = Math.floor(now / 3600) * 3600, by = {}, lat = {}, tot = 0, blk = 0, cac = 0;
 		(st.hours || []).forEach(function(h) { by[h[0]] = h; tot += h[1]; blk += h[2]; cac += h[3]; });
 		(st.upstream_hours || []).forEach(function(u) { lat[u[0]] = u[1]; });
-		var slots = [], lslots = [];
+		var slots = [], lslots = [], peak = null;
 		for (var t = h0 - 23 * 3600; t <= h0; t += 3600) {
 			var h = by[t] || [ t, 0, 0, 0, 0 ];
+			if (h[1] > 0 && (!peak || h[1] > peak.total)) peak = { ts: t, total: h[1] };
 			slots.push({ ts: t, parts: [ [ h[2], C_BLOCKED ], [ h[1] - h[2], C_ALLOWED ] ],
-				title: '%s: %s, %s %s'.format(hhmm(t), fmtInt(h[1]), _('blocked'), fmtInt(h[2])) });
-			lslots.push({ ts: t, parts: [ [ lat[t] || 0, C_TIME ] ], title: '%s: %s'.format(hhmm(t), lat[t] != null ? lat[t] + ' ms' : '-') });
+				title: '%s–%s: %s %s, %s %s'.format(hhmm(t), hhmm(t + 3600), fmtInt(h[1]), _('queries'), fmtInt(h[2]), _('blocked')) });
+			lslots.push({ ts: t, value: lat[t] != null ? lat[t] : null, title: '%s–%s: %s'.format(hhmm(t), hhmm(t + 3600), lat[t] != null ? lat[t] + ' ms' : _('no data')) });
 		}
 		var up = st.upstream || [], used = up.filter(function(u) { return u[2] > 0; });
 		var avg = used.length ? Math.round(used.reduce(function(a, u) { return a + u[1]; }, 0) / used.length) : null;
@@ -123,13 +178,13 @@ return view.extend({
 				tile(_('From cache'), fmtInt(cac), pct(cac, tot)),
 				tile(_('Upstream answer'), avg != null ? avg + ' ms' : '-', _('mean of the DoH/DNS servers'))
 			]),
-			E('div', { 'style': 'font-size:85%;margin-bottom:.3em' }, [
-				E('span', { 'style': 'color:' + C_ALLOWED }, '■ '), _('allowed'), '   ',
-				E('span', { 'style': 'color:' + C_BLOCKED }, '■ '), _('blocked')
-			]),
-			bars(slots, 110, _('queries per hour')),
-			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time')),
-			bars(lslots, 50, _('ms, hourly mean')),
+			E('h4', {}, _('Queries per hour')),
+			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(peak ? _('One bar is one hour; the last bar is the current hour so far. Busiest hour: %s queries at %s.').format(fmtInt(peak.total), hhmm(peak.ts)) : _('One bar is one hour; the last bar is the current hour so far.')) ]),
+			legend([ [ C_ALLOWED, _('allowed') ], [ C_BLOCKED, _('blocked') ] ]),
+			chart(slots, 'bars', _('queries')),
+			E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')),
+			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]),
+			chart(lslots, 'line', 'ms'),
 			used.length ? E('p', { 'style': 'font-size:90%' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
 			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
@@ -142,6 +197,10 @@ return view.extend({
 			E('div', { 'style': 'flex:2;min-width:18em' }, [
 				E('h4', {}, _('Most blocked names')),
 				table([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ t[0], fmtInt(t[1]) ]; }), _('None yet'))
+			]),
+			E('div', { 'style': 'flex:2;min-width:18em' }, [
+				E('h4', {}, _('Most requested names (allowed)')),
+				table([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ t[0], fmtInt(t[1]) ]; }), _('None yet'))
 			]),
 			E('div', { 'style': 'flex:1;min-width:14em' }, [
 				E('h4', {}, _('Busiest devices')),

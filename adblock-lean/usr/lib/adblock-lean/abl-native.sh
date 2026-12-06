@@ -120,10 +120,11 @@ native_gen_blockset()
 			${SED_CMD} 's/^/bogus-nxdomain=/' || exit 1
 		fi
 		# the filter caches and answers for the clients: dnsmasq caches nothing and tells the filter who asks (EDNS client
-		# subnet, which the filter takes for its statistics and never forwards)
+		# subnet, which the filter takes for its statistics and never forwards; dnsmasq adds it to every server it asks, also the
+		# domain-specific ones such as /pool.ntp.org/: they get the LAN address /32, an IPv6 client its /64)
 		# only where dnsmasq's own config does not set them: a second cache-size / add-subnet stops dnsmasq from starting
 		native_conf_has cache-size || printf '%s\n' "cache-size=0"
-		native_conf_has add-subnet || native_ext_domain_server || printf '%s\n' "add-subnet=32,128"
+		native_conf_has add-subnet || printf '%s\n' "add-subnet=32,64"
 		# answered by dnsmasq itself: proves that the file was loaded; the filter is checked by native_health
 		printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
 	} | ${final_compr_or_cat_stdout} > "${out_f}"
@@ -248,20 +249,6 @@ native_conf_unchanged()
 	[ -n "${m}" ] && [ "${old}" = "${m}" ]
 }
 
-# a domain-specific server (/domain/ip) that is not on loopback: add-subnet would send the client's address to it
-native_ext_domain_server() {
-	local e a had_f=
-	case "$-" in *f*) had_f=1 ;; esac
-	set -f
-	for e in $(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null); do
-		a="${e##*/}"
-		case "${e}" in
-			/*) case "${a}" in 127.*|::1|''|\#) ;; *) [ -n "${had_f}" ] || set +f; return 0 ;; esac ;;
-		esac
-	done
-	[ -n "${had_f}" ] || set +f
-	return 1
-}
 # dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size)
 native_conf_has() {
 	( set +f; grep -qsE "^${1}(=|\$)" /var/etc/dnsmasq.conf.* /etc/dnsmasq.conf 2>/dev/null ) && return 0
