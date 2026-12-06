@@ -109,8 +109,8 @@ CPU was no argument against AdGuard Home in our runs (13.9 s, measured at anothe
 [![Statistics](docs/screenshots/statistics.png)](docs/screenshots/statistics.png)
 
 Rendered from this repository's view files with data captured from a router running it (LuCI default theme): the
-status page on 2026-12-03, the statistics page on 2026-12-06 (counters, charts and blocked names from the router, device
-and allowed names replaced), with the [encrypted DNS switch](#blocking-encrypted-dns-bypass-switch) on, the others on
+status page on 2026-12-03, the statistics page on 2026-12-06 in the footstrap theme (counters, charts and blocked names from
+the router, device and allowed names replaced), with the [encrypted DNS switch](#blocking-encrypted-dns-bypass-switch) on, the others on
 2026-11-27. The "Last update" column on the subscriptions page shows how each list's last download went ([List status](#list-status)).
 
 ## ✅ Requirements

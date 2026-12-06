@@ -260,9 +260,11 @@ native_conf_unchanged()
 	[ -n "${m}" ] && [ "${old}" = "${m}" ]
 }
 
-# dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size)
+# dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size).
+# ABL_DNSMASQ_CONFS: the files to look in (tests set it: a router or a test container has its own dnsmasq config)
 native_conf_has() {
-	( set +f; grep -qsE "^${1}(=|\$)" /var/etc/dnsmasq.conf.* /etc/dnsmasq.conf 2>/dev/null ) && return 0
+	# shellcheck disable=SC2086
+	( set +f; grep -qsE "^${1}(=|\$)" ${ABL_DNSMASQ_CONFS:-/var/etc/dnsmasq.conf.* /etc/dnsmasq.conf} 2>/dev/null ) && return 0
 	[ "${1}" = cache-size ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null)" ] && return 0
 	[ "${1}" = add-subnet ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].addsubnet 2>/dev/null)" ] && return 0
 	return 1

@@ -24,6 +24,8 @@ done
 LOG_CMD=true SET_IDS=01 NSLOOKUP_CMD=nslookup
 ABL_ENGINE_IDXDIR="${T}/engine-idx" ABL_ENGINE_RUN="${T}/engine-run" ABL_ENGINE_SOCK="${T}/engine-run/ctl.sock" ABL_ENGINE_INDEX_PTR="${T}/cfg/native-index"
 ABL_TEST_DOM_BASE=adblocklean-test.totallybogus
+# dnsmasq's own config of this machine (a router, or a container where another test started dnsmasq) must not count here
+mkdir -p "${T}/varetc"; ABL_DNSMASQ_CONFS="${T}/varetc/dnsmasq.conf.*"
 mkdir -p "${ABL_CFG_DIR}" "${ABL_TMP_DIR}" "${ABL_ENGINE_RUN}" "${ABL_ENGINE_IDXDIR}" || exit 1
 set_params 01 persist_mode=disable dmsq_instances=main
 
@@ -114,10 +116,10 @@ check "uniq_stats lists unique counts" "$(sort "${T}/proc/uniq_stats" | tr '\n' 
 check "dnsmasq file has the test domain" "$(grep -c "^address=/01-${ABL_TEST_DOM_BASE}/#\$" "${T}/out.conf")" "1"
 check "dnsmasq file: no server line (the upstream is in uci)" "$(grep -c '^server=' "${T}/out.conf")" "0"
 check "dnsmasq file: no cache, client subnet for the filter" "$(grep -c '^cache-size=0$\|^add-subnet=32,64$' "${T}/out.conf")" "2"
-mkdir -p /var/etc; printf 'cache-size=1000\nno-resolv\n' > /var/etc/dnsmasq.conf.test
+printf 'cache-size=1000\nno-resolv\n' > "${T}/varetc/dnsmasq.conf.test"
 native_conf_has cache-size; check "own cache-size in dnsmasq's config is seen" "${?}" "0"
 native_conf_has add-subnet; check "no add-subnet there" "${?}" "1"
-rm -f /var/etc/dnsmasq.conf.test
+rm -f "${T}/varetc/dnsmasq.conf.test"
 gen 1; check "whitelist gen rv" "${?}" "0"
 check "whitelist: unlisted name blocked by default" "$(chk zzz.test)" "blocked"
 

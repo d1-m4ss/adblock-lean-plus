@@ -144,6 +144,23 @@ function table(head, rows, empty, tints) {
 	}) : [ E('tr', { 'class': 'tr placeholder' }, [ E('td', { 'class': 'td', 'colspan': head.length }, [ E('em', {}, [ T(empty) ]) ]) ]) ]));
 }
 
+// the top lists: a plain table, not LuCI's `.table` (themes such as footstrap turn a `.table` narrower than ~570 px into one
+// card per row); name on the left, the count on the right
+function mini(head, rows, empty) {
+	var line = 'padding:.3em .5em;border-bottom:1px solid rgba(128,128,128,';
+	var cell = function(c, i, th) {
+		var last = i === head.length - 1;
+		return E(th ? 'th' : 'td', { 'style': line + (th ? '.4)' : '.15)') + ';text-align:' + (last ? 'end' : 'start') +
+			(th ? ';font-weight:600;opacity:.75' : '') + (last ? ';white-space:nowrap;font-variant-numeric:tabular-nums' : ';overflow-wrap:anywhere') },
+			[ typeof c === 'object' ? c : T(c) ]);
+	};
+	// display:table: some themes make every table a block (to scroll it sideways), then the rows do not fill the column
+	return E('table', { 'style': 'display:table;width:100%;border-collapse:collapse;table-layout:auto' }, [
+		E('tr', {}, head.map(function(h, i) { return cell(h, i, true); }))
+	].concat(rows.length ? rows.map(function(r) { return E('tr', {}, r.map(function(c, i) { return cell(c, i, false); })); })
+		: [ E('tr', {}, [ E('td', { 'colspan': head.length, 'style': line + '.15)' }, [ E('em', {}, [ T(empty) ]) ]) ]) ]));
+}
+
 return view.extend({
 	filter: 'all', page: 0, search: '',
 
@@ -160,7 +177,10 @@ return view.extend({
 		]);
 		var mb = (+st.segs || 4) / 2;
 		return E([], [
-			E('p', {}, _('Optional. Kept in RAM only (at most about %d MB of query log) and started anew after a reboot. To collect it, dnsmasq logs every query; this costs well under 1 ms per answer.').format(mb)),
+			// native engine: the filter counts the queries itself (at most 20,000 queries / 2 MB of names in its query log)
+			E('p', {}, st.native_stats
+				? _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and started anew after a reboot or a restart of the filter. The filter counts the queries it answers; dnsmasq logs nothing.')
+				: _('Optional. Kept in RAM only (at most about %d MB of query log) and started anew after a reboot. To collect it, dnsmasq logs every query; this costs well under 1 ms per answer.').format(mb)),
 			E('p', {}, E('em', {}, _('The query log shows which device asked for which name. Tell the people using this network, or keep it to counters.'))),
 			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Choose a setting again to restart.').format(st.stopped)) ]) : '',
 			E('div', { 'style': 'display:flex;gap:.5em;align-items:center;flex-wrap:wrap' }, [
@@ -254,40 +274,75 @@ return view.extend({
 
 	renderTops: function(st) {
 		var self = this;
-		return E('div', { 'style': 'display:flex;gap:1.5em;flex-wrap:wrap' }, [
-			E('div', { 'style': 'flex:2;min-width:18em' }, [
+		// equal columns side by side, one under the other on a narrow screen
+		return E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:1em 2em;align-items:start' }, [
+			E('div', {}, [
 				E('h4', {}, _('Most blocked names')),
-				table([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'blocked'), fmtInt(t[1]) ]; }), _('None yet'))
+				mini([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'blocked'), fmtInt(t[1]) ]; }), _('None yet'))
 			]),
-			st.native_stats ? E('div', { 'style': 'flex:2;min-width:18em' }, [
+			st.native_stats ? E('div', {}, [
 				E('h4', {}, _('Most requested names (allowed)')),
-				table([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'allowed'), fmtInt(t[1]) ]; }), _('None yet'))
+				mini([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'allowed'), fmtInt(t[1]) ]; }), _('None yet'))
 			]) : '',
-			E('div', { 'style': 'flex:1;min-width:14em' }, [
+			E('div', {}, [
 				E('h4', {}, _('Busiest devices')),
-				table([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {
+				mini([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {
 					return [ t[1] ? E('span', { 'title': t[0] }, [ self.pick(st, t[1], t[0]) ]) : self.pick(st, t[0], t[0]), fmtInt(t[2]) ];
 				}), _('None yet'))
 			])
 		]);
 	},
 
-	// a name from the log into the local allowlist (it was blocked) or blocklist (it was not); the lists are read at the next update
+	// a name from the log into the local allowlist (it was blocked) or blocklist (it was not); the lists are read at the next update.
+	// It reads the list, adds the name and writes the whole list back: two clicks at once would each write their own copy and one
+	// name would be lost, so the clicks wait for each other (`queue`) and the button is disabled with a spinner until it is saved.
+	// Resolves to true when the name is in the list afterwards.
 	addLocal: function(kind, name) {
-		var self = this;
 		var msg = kind === 'allow' ? _('Add %s to the local allowlist? It (and its subdomains) will not be blocked after the next list update.')
 			: _('Add %s to the local blocklist? It will be blocked after the next list update.');
-		if (!confirm(msg.format(name))) return;
-		return callGetLocal(kind).then(function(r) {
-			if (r.error) throw new Error(r.error);
-			var lines = (r.text || '').split('\n').map(function(l) { return l.replace(/#.*/, '').trim(); });
-			if (lines.indexOf(name) >= 0) { ui.addNotification(null, E('p', {}, [ T(_('%s is in the list already.').format(name)) ]), 'info'); return; }
-			var text = (r.text || '').replace(/\s+$/, '') + (r.text ? '\n' : '') + name + '\n';
-			return callSetLocal(kind, text).then(function(w) {
-				if (w.ok === false || w.error) throw new Error(w.error || _('could not save'));
-				ui.addNotification(null, E('p', {}, [ T(_('%s added; run an update (Overview) to apply it.').format(name)) ]), 'info');
+		if (!confirm(msg.format(name))) return Promise.resolve(false);
+		var run = function() {
+			return callGetLocal(kind).then(function(r) {
+				if (r.error) throw new Error(r.error);
+				var lines = (r.text || '').split('\n').map(function(l) { return l.replace(/#.*/, '').trim(); });
+				if (lines.indexOf(name) >= 0) { ui.addNotification(null, E('p', {}, [ T(_('%s is in the list already.').format(name)) ]), 'info'); return true; }
+				var text = (r.text || '').replace(/\s+$/, '') + (r.text ? '\n' : '') + name + '\n';
+				return callSetLocal(kind, text).then(function(w) {
+					if (w.ok === false || w.error) throw new Error(w.error || _('could not save'));
+					ui.addNotification(null, E('p', {}, [ T(_('%s added; run an update (Overview) to apply it.').format(name)) ]), 'info');
+					return true;
+				});
+			}).catch(function(e) { ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error'); return false; });
+		};
+		var p = (this.queue || Promise.resolve()).then(run);
+		this.queue = p;
+		return p;
+	},
+
+	// the Allow / Block button of a log row: disabled with a spinner while it is saved; then "Added" on every button of that name
+	localButton: function(kind, name) {
+		var self = this, label = kind === 'allow' ? _('Allow') : _('Block'), key = kind + ' ' + name;
+		self.added = self.added || {};
+		// added earlier on this page: stays "Added" when the log is loaded again
+		if (self.added[key])
+			return E('button', { 'class': 'cbi-button', 'style': 'padding:0 .5em', 'disabled': '', 'title': _('In the local list; applied at the next list update') }, _('Added'));
+		return E('button', { 'class': 'cbi-button', 'style': 'padding:0 .5em', 'data-local': key, 'click': function(ev) {
+			var b = ev.currentTarget;
+			if (b.disabled) return;
+			b.disabled = true;
+			b.classList.add('spinning');
+			return self.addLocal(kind, name).then(function(ok) {
+				b.classList.remove('spinning');
+				if (!ok) { b.disabled = false; return; }
+				self.added[key] = true;
+				document.querySelectorAll('button[data-local]').forEach(function(x) {
+					if (x.getAttribute('data-local') !== key) return;
+					x.disabled = true;
+					x.textContent = _('Added');
+					x.title = _('In the local list; applied at the next list update');
+				});
 			});
-		}).catch(function(e) { ui.addNotification(null, E('p', {}, [ T(e.message) ]), 'error'); });
+		} }, label);
 	},
 
 	renderLog: function(q, now) {
@@ -298,8 +353,7 @@ return view.extend({
 				// the list that blocked the name (when the filter knows it) in small type under it
 				r[6] ? E('span', {}, [ T(r[5]), E('br'), E('small', { 'style': 'opacity:.7', 'title': _('The list that blocked this name') }, [ T(r[6]) ]) ]) : r[5], r[3],
 				E('span', { 'style': 'color:' + res[0] + ';font-weight:' + (r[4] === 'b' ? 'bold' : 'normal') }, [ T(res[1]) ]),
-				(r[4] === 'b' || r[4] === 'f' || r[4] === 'c') ? E('button', { 'class': 'cbi-button', 'style': 'padding:0 .5em',
-					'click': function() { return self.addLocal(r[4] === 'b' ? 'allow' : 'block', r[5]); } }, r[4] === 'b' ? _('Allow') : _('Block')) : '' ];
+				(r[4] === 'b' || r[4] === 'f' || r[4] === 'c') ? self.localButton(r[4] === 'b' ? 'allow' : 'block', r[5]) : '' ];
 		});
 		var go = function(p) { self.page = Math.max(0, p); return self.loadLog(); };
 		return E([], [
