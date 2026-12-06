@@ -28,8 +28,9 @@ missing pieces together:
 | 📦 Several projects to install and wire together | one installer that looks at your router, asks, shows the plan and then installs |
 | ⬆️ `sysupgrade` forgets the setup | scripts, settings, web pages and a blocklist kept on flash are kept while "start at boot" is on (untested on a real upgrade, see [Requirements](#-requirements)) |
 
-**What you give up** compared with AdGuard Home: the query log, statistics and per-client settings. Blocking is
-silent: dnsmasq does not log queries, adblock-lean logs only its own updates.
+**What you give up** compared with AdGuard Home: per-client settings. Blocking is silent by default: dnsmasq does not log
+queries and adblock-lean logs only its own updates; counters, top lists and a query log are optional
+([Statistics](#statistics-and-query-log)).
 
 ## 📊 Measurements
 
@@ -52,7 +53,8 @@ benchmark from a LAN client.
 | List update (7 lists) | in the background | 51 s (TIF full: 140 s), once a day |
 | Filtering right after boot | yes | with `--persist` (early boot script), also after a firmware upgrade; otherwise after the lists are loaded |
 | Web UI cost | always running | none unless a page is open; no measurable effect on DNS latency |
-| Query log, statistics, per-client rules | yes | no |
+| Statistics and query log | yes | optional, off by default |
+| Per-client rules | yes | no |
 
 AdGuard Home latencies come from runs of 0.107.80 and 1.0.0. The web UI figure was measured before the resources block
 was added to the status page.
@@ -69,6 +71,17 @@ The same router on 28 November 2026, with 1,224,858 domains (HaGeZi Pro++ and TI
 | 💾 saved blocklist on flash | 8.9 MB, compressed |
 | 🔄 full list update | 49 s |
 | ♻️ reboot | DNS back after about 60 s, filtered from the first answer, and no unfiltered answer while it shuts down |
+
+### With the native engine (experimental)
+
+The same router, `engine="native"` (see [Native engine](#-native-engine-experimental-flint-2-only)), 1.21 million names
+on 6 December 2026, statistics and query log on:
+
+| | dnsmasq engine | native engine |
+|---|---|---|
+| 🧠 DNS, blocking and DoH together | 113 MB (1.4 million names, measured earlier) | **22 MB** |
+| of which the filter / dnsmasq | dnsmasq 91–104 MB | filter 10–12 MB, dnsmasq 1 MB |
+| 📈 Growth | grows with the list | the filter went from 10.2 MB at start to about 12 MB in the first hours of traffic; by design it stops at about 18 MB (cache 6 MB, query log 2 MB); the 24 hour curve is being recorded |
 
 ### Other engines we tried
 
@@ -91,8 +104,13 @@ CPU was no argument against AdGuard Home in our runs (13.9 s, measured at anothe
 | **Subscriptions** | **AdGuard Home's list catalog** |
 | [![Subscriptions](docs/screenshots/subscriptions.png)](docs/screenshots/subscriptions.png) | [![Catalog](docs/screenshots/adguard-catalog.png)](docs/screenshots/adguard-catalog.png) |
 
+**Statistics and query log** (optional; native engine: which list blocked a name is under the name)
+
+[![Statistics](docs/screenshots/statistics.png)](docs/screenshots/statistics.png)
+
 Rendered from this repository's view files with data captured from a router running it (LuCI default theme): the
-status page on 2026-12-03, with the [encrypted DNS switch](#blocking-encrypted-dns-bypass-switch) on, the others on
+status page on 2026-12-03, the statistics page on 2026-12-06 (counters, charts and blocked names from the router, device
+and allowed names replaced), with the [encrypted DNS switch](#blocking-encrypted-dns-bypass-switch) on, the others on
 2026-11-27. The "Last update" column on the subscriptions page shows how each list's last download went ([List status](#list-status)).
 
 ## ✅ Requirements
@@ -252,7 +270,8 @@ Save the AGH config first (`/etc/adguardhome/adguardhome.yaml`, older packages: 
 | DNS rewrites | `uci add_list dhcp.@dnsmasq[0].address='/name/ip'` |
 | Upstream DNS (DoH) | `--doh` (Cloudflare, AdGuard unfiltered, Quad9) or your own in `/etc/config/https-dns-proxy` |
 | Domain-specific upstreams `[/domain/]ip` | `uci add_list dhcp.@dnsmasq[0].server='/domain/ip'` |
-| Query log, statistics, per-client rules | not available |
+| Statistics and query log | optional, off by default |
+| Per-client rules | not available |
 
 ### 2. Give port 53 back to dnsmasq
 
@@ -501,7 +520,12 @@ index of 8 bytes per name, cache, upstream choice, statistics) → DoH proxies. 
   no other common `server` entries. Otherwise the engine stays `dnsmasq` and says why.
 - `apply` also sets dnsmasq `cachesize` to 0 (the filter has the cache; `revert` puts the old value back) and refuses with `dnssec` on. dnsmasq also adds the client subnet (`add-subnet=32,64`) so that the filter can tell the devices apart: domain-specific servers such as `/pool.ntp.org/1.1.1.1` get the IPv4 address of the asking device (a private one) and, for IPv6 devices, only its /64 prefix (IPv6 devices then count as one per network).
   Restarting the filter (statistics on/off, an update of the binary) is a short outage of DNS: dnsmasq has no cache to cover it.
-- **Statistics** (LuCI pages, query log) come from the filter instead of the collector.
+- **Statistics** (LuCI pages, query log) come from the filter instead of the collector: percentages with counts, queries per
+  hour split into forwarded / from cache / blocked, one answer-time line per DoH server, the filter's own answer time
+  (about 0.2 ms), top lists you can click to filter the log.
+- **Which list blocked a name:** the build writes a companion file `<index>.src` (one byte per name, +1.2 MB beside the
+  index; the filter reads one byte per blocked query, nothing is kept in RAM). The query log shows the list under the
+  name; of a name in several lists the first is shown. `abl-engine check --index F --list NAME` prints it too.
 - **Stop / Pause** make the filter forward everything; **Start / Resume** bring blocking back.
 - **Back to dnsmasq:** `sh /usr/lib/adblock-lean/abl-native-uci.sh revert` (also done by `disable`, `uninstall` and, with no
   binary after a sysupgrade, at boot), then set `engine="dnsmasq"`.
