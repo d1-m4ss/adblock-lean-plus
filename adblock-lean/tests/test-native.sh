@@ -81,6 +81,7 @@ printf 'shared.test\nonly2.test\nsub.keep.test\n' > "${T}/parts/2"
 printf 'allowed.test\n' > "${T}/allow"
 : > "${T}/keep"
 print_set_parts() { for i in ${1}; do cat "${T}/parts/${i}"; done; }
+job_get_params() { print_id="list:${1}"; } # the name of a list, for the companion file
 gen() { # 1: whitelist_mode
 	rm -rf "${T}/proc" "${ABL_ENGINE_IDXDIR}"/abl-index.*; mkdir -p "${T}/proc"
 	set_id=01 proc_dir="${T}/proc" out_f="${T}/out.conf" deduplication=1 whitelist_mode="${1}" use_allowlist=1 \
@@ -100,6 +101,15 @@ check "unlisted name" "$(chk other.test)" "unlisted"
 check "canary blocked" "$(chk 01-nat-${ABL_TEST_DOM_BASE})" "blocked"
 check "block_stats" "$(cat "${T}/proc/block_stats")" "5"
 check "allow_stats" "$(cat "${T}/proc/allow_stats")" "1"
+chk_l() { "${BIN}" check --index "${IDX}.new" --list "${1}"; }
+check "companion file written" "$([ -s "${IDX}.new.src" ] && echo yes)" "yes"
+check "the list of a name only in list 1" "$(chk_l ads.test)" "blocked list:1"
+check "the list of a name only in list 2" "$(chk_l x.only2.test)" "blocked list:2"
+check "a name in both: the first list" "$(chk_l shared.test)" "blocked list:1"
+check "an exception has no list" "$(chk_l allowed.test)" "allowed"
+cp "${IDX}.new.src" "${T}/keep.src"; printf x >> "${IDX}.new.src"
+check "a damaged companion file is ignored" "$(chk_l ads.test)" "blocked"
+cp "${T}/keep.src" "${IDX}.new.src"
 check "uniq_stats lists unique counts" "$(sort "${T}/proc/uniq_stats" | tr '\n' ' ')" "1 3 2 2 "
 check "dnsmasq file has the test domain" "$(grep -c "^address=/01-${ABL_TEST_DOM_BASE}/#\$" "${T}/out.conf")" "1"
 check "dnsmasq file: no server line (the upstream is in uci)" "$(grep -c '^server=' "${T}/out.conf")" "0"

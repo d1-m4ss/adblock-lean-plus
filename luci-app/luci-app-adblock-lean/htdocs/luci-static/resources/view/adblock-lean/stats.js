@@ -294,7 +294,9 @@ return view.extend({
 		var self = this;
 		var rows = (q.rows || []).map(function(r) {
 			var res = RESULT[r[4]] || RESULT.o;
-			return [ when(r[0], now), r[2] ? E('span', { 'title': r[1] }, [ T(r[2]) ]) : r[1], r[5], r[3],
+			return [ when(r[0], now), r[2] ? E('span', { 'title': r[1] }, [ T(r[2]) ]) : r[1],
+				// the list that blocked the name (when the filter knows it) in small type under it
+				r[6] ? E('span', {}, [ T(r[5]), E('br'), E('small', { 'style': 'opacity:.7', 'title': _('The list that blocked this name') }, [ T(r[6]) ]) ]) : r[5], r[3],
 				E('span', { 'style': 'color:' + res[0] + ';font-weight:' + (r[4] === 'b' ? 'bold' : 'normal') }, [ T(res[1]) ]),
 				(r[4] === 'b' || r[4] === 'f' || r[4] === 'c') ? E('button', { 'class': 'cbi-button', 'style': 'padding:0 .5em',
 					'click': function() { return self.addLocal(r[4] === 'b' ? 'allow' : 'block', r[5]); } }, r[4] === 'b' ? _('Allow') : _('Block')) : '' ];

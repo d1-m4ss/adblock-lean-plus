@@ -112,7 +112,7 @@ fn main() {
 //   --block IDX:FILE[:IMPFILE] ... --allow IDX:FILE ... --adg-allow FILE ...
 fn cmd_build(a: &[String]) {
     let mut b = build::Args { out: String::new(), proc_dir: String::new(), dedup: false, whitelist: false, test_domains: vec![],
-        local_blocklist: None, block: vec![], allow: vec![], adg_allow: vec![], canary: None };
+        local_blocklist: None, block: vec![], allow: vec![], adg_allow: vec![], canary: None, names: None };
     let mut i = 2;
     while i < a.len() {
         let v = a.get(i + 1).cloned().unwrap_or_default();
@@ -136,6 +136,7 @@ fn cmd_build(a: &[String]) {
                 i += 2
             }
             "--canary" => { b.canary = Some(v); i += 2 }
+            "--names" => { b.names = Some(v); i += 2 }
             "--adg-allow" => { b.adg_allow.push(v); i += 2 }
             _ => usage(),
         }
@@ -230,17 +231,22 @@ fn cmd_serve(a: &[String]) {
     }
 }
 
-// abl-engine check --index F <domain>: blocked | allowed (listed exception) | unlisted
+// abl-engine check --index F [--list] <domain>: blocked | allowed (listed exception) | unlisted
 fn cmd_check(a: &[String]) {
-    let (mut idx, mut name) = (String::new(), String::new());
+    let (mut idx, mut name, mut list) = (String::new(), String::new(), false);
     let mut i = 2;
     while i < a.len() {
-        if a[i] == "--index" { idx = a.get(i + 1).cloned().unwrap_or_default(); i += 2 } else { name = a[i].to_ascii_lowercase(); i += 1 }
+        if a[i] == "--index" { idx = a.get(i + 1).cloned().unwrap_or_default(); i += 2 } else if a[i] == "--list" { list = true; i += 1 } else { name = a[i].to_ascii_lowercase(); i += 1 }
     }
-    match index::read(&idx) {
-        Ok((flags, keys)) => {
-            let v = serve::Idx { flags, keys, sum: 0 }.verdict(name.trim_end_matches('.').as_bytes());
-            println!("{}", match v { serve::Verdict::Block => "blocked", serve::Verdict::Allow => "allowed", serve::Verdict::Unlisted => "unlisted" });
+    match serve::load_index(&idx) {
+        Ok(i) => {
+            let (v, pos) = i.lookup(name.trim_end_matches('.').as_bytes());
+            let w = match v { serve::Verdict::Block => "blocked", serve::Verdict::Allow => "allowed", serve::Verdict::Unlisted => "unlisted" };
+            // with --list: the list that blocked the name, when the companion file says (`blocked <list>`)
+            match (list, i.list_name(i.list_of(pos))) {
+                (true, Some(n)) => println!("{} {}", w, n),
+                _ => println!("{}", w),
+            }
         }
         Err(e) => { eprintln!("index error: {}", e); std::process::exit(3) }
     }

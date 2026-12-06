@@ -14,6 +14,7 @@ pub struct Args {
     pub allow: Vec<(String, String)>,
     pub adg_allow: Vec<String>, // adguard exception files of the block parts
     pub canary: Option<String>, // a name that is always blocked (not counted): lets the update check the whole chain
+    pub names: Option<String>, // file of `<part index> <name>` lines: names of the block lists, for the companion file `<out>.src`
 }
 
 /// awk `$1`: fields are separated by blanks and tabs only (a CR or FF stays in the field)
@@ -46,6 +47,31 @@ fn suffix_keys(name: &[u8], mut f: impl FnMut(usize, bool, u64) -> bool) -> bool
         }
     }
     false
+}
+
+/// part index -> number of the list in the companion file (1-based, in the order of the names file; at most 255 lists)
+fn src_numbers(a: &Args) -> std::collections::HashMap<String, u8> {
+    let mut m = std::collections::HashMap::new();
+    for (i, (idx, _)) in src_entries(a).into_iter().enumerate().take(255) {
+        m.insert(idx, (i + 1) as u8);
+    }
+    m
+}
+
+fn src_names(a: &Args) -> Vec<String> {
+    src_entries(a).into_iter().take(255).map(|e| e.1).collect()
+}
+
+fn src_entries(a: &Args) -> Vec<(String, String)> {
+    let Some(p) = &a.names else { return vec![] };
+    let txt = std::fs::read_to_string(p).unwrap_or_default();
+    txt.lines()
+        .filter_map(|l| {
+            let (i, n) = l.split_once(' ')?;
+            let n: String = n.chars().filter(|c| !c.is_control()).take(200).collect();
+            Some((i.to_string(), n))
+        })
+        .collect()
 }
 
 pub struct Stats {
@@ -170,8 +196,10 @@ pub fn run(a: &Args) -> Result<Stats, String> {
     let mut seen: HashSet<u64> = HashSet::new();
     let mut block_cnt = 0u64;
     let mut wild = false;
-    let mut block_keys: Vec<u64> = Vec::new();
-    for (_, f, _) in &a.block {
+    let mut block_keys: Vec<(u64, u8)> = Vec::new(); // key and the number of the list that has it first (see src_numbers)
+    let nums = src_numbers(a);
+    for (pidx, f, _) in &a.block {
+        let num = nums.get(pidx).copied().unwrap_or(0);
         for l in lines(f)? {
             let t = first_token(&l);
             if t.is_empty() {
@@ -196,29 +224,43 @@ pub fn run(a: &Args) -> Result<Stats, String> {
             }
             block_cnt += words(&l);
             wild |= first_token(&l).starts_with(b"*.");
-            block_keys.push(k);
+            block_keys.push((k, num));
         }
     }
     // 4. index: block keys (type 0), allow exceptions (type 1); a block entry wins over an allow entry of the same name
-    let mut keys: Vec<u64> = block_keys;
+    let mut ents: Vec<(u64, u8)> = block_keys;
     if let Some(c) = &a.canary {
-        keys.push(index::key(c.to_ascii_lowercase().as_bytes()));
+        ents.push((index::key(c.to_ascii_lowercase().as_bytes()), 0));
     }
-    keys.sort_unstable();
-    keys.dedup();
-    let blocks: HashSet<u64> = keys.iter().copied().collect();
+    // stable: of equal keys the first one (the earliest list) stays
+    ents.sort_by_key(|e| e.0);
+    ents.dedup_by_key(|e| e.0);
+    let blocks: HashSet<u64> = ents.iter().map(|e| e.0).collect();
     for l in &part_allow {
         let t = first_token(l);
         let k = index::key(t);
         if !blocks.contains(&k) {
-            keys.push(k | 1);
+            ents.push((k | 1, 0));
         }
     }
-    keys.sort_unstable();
-    keys.dedup();
+    ents.sort_unstable_by_key(|e| e.0);
+    ents.dedup_by_key(|e| e.0);
+    let keys: Vec<u64> = ents.iter().map(|e| e.0).collect();
     wild |= part_allow.iter().any(|l| first_token(l).starts_with(b"*."));
     let flags = if a.whitelist { index::FLAG_WHITELIST } else { 0 } | if wild { index::FLAG_WILDCARD } else { 0 };
     index::write(&a.out, flags, &keys).map_err(|e| e.to_string())?;
+    let src = format!("{}.src", a.out);
+    match &a.names {
+        Some(_) => {
+            let names: Vec<String> = src_names(a);
+            let sum = index::sum(&a.out)?;
+            let bytes: Vec<u8> = ents.iter().map(|e| e.1).collect();
+            index::write_src(&src, sum, &names, &bytes).map_err(|e| e.to_string())?;
+        }
+        None => {
+            let _ = std::fs::remove_file(&src);
+        }
+    }
     // 3. statistics files
     let w = |name: &str, s: String| std::fs::write(format!("{}/{}", a.proc_dir, name), s).map_err(|e| e.to_string());
     w("allow_stats", format!("{}\n", allow_cnt))?;

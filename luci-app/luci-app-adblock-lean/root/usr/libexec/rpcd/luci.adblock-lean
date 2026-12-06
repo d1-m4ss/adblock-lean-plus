@@ -522,11 +522,13 @@ m_get_querylog() {
 	json_add_boolean ok 1
 	json_add_boolean more "$(printf '%s\n' "$out" | sed -n 's/^more //p')"
 	json_add_array rows
-	while IFS='	' read -r ts ip host type res name; do
+	while IFS='	' read -r ts ip host type res name list; do
 		case "$ts" in ''|more*) continue ;; esac
 		[ "$host" != - ] || host=''
 		json_add_array; json_add_int '' "$ts"; json_add_string '' "$ip"; json_add_string '' "$host"
-		json_add_string '' "$type"; json_add_string '' "$res"; json_add_string '' "$name"; json_close_array
+		json_add_string '' "$type"; json_add_string '' "$res"; json_add_string '' "$name"
+		[ "$list" != - ] || list=''
+		json_add_string '' "$list"; json_close_array
 	done <<-EOF
 	$out
 	EOF

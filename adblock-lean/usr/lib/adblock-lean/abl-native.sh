@@ -95,10 +95,13 @@ native_gen_blockset()
 	local index args='' first=1 idx_new idx_dir
 	idx_dir="$(native_index_dir "${set_id}")" && try_mkdir -p "${idx_dir}" || return 1
 	idx_new="${idx_dir%/}/abl-index.${set_id}.new"
-	rm -f "${idx_new}"
+	rm -f "${idx_new}" "${idx_new}.src"
+	: > "${proc_dir}/b_names"
 
 	for index in ${block_indexes}
 	do
+		# the name of each list, for the companion file (the query log says which list blocked a name)
+		job_get_params "${index}" print_id && [ -n "${print_id}" ] && printf '%s %s\n' "${index}" "${print_id}" >> "${proc_dir}/b_names"
 		print_set_parts "${index}" > "${proc_dir}/b_${index}" || return 1
 		args="${args} --block ${index}:${proc_dir}/b_${index}${first:+:${adg_keep_f}}"
 		first=
@@ -107,7 +110,7 @@ native_gen_blockset()
 	[ "${whitelist_mode}" = 1 ] && args="${args} --whitelist"
 	[ "${use_allowlist}" = 1 ] && [ -s "${merged_allow_f}" ] && args="${args} --allow 0:${merged_allow_f}"
 	# shellcheck disable=SC2086
-	"${ABL_ENGINE_BIN}" build --canary "${set_id}-nat-${ABL_TEST_DOM_BASE}" --out "${idx_new}" --proc-dir "${proc_dir}" ${args} || { rm -f "${idx_new}"; return 1; }
+	"${ABL_ENGINE_BIN}" build --canary "${set_id}-nat-${ABL_TEST_DOM_BASE}" --out "${idx_new}" --names "${proc_dir}/b_names" --proc-dir "${proc_dir}" ${args} || { rm -f "${idx_new}" "${idx_new}.src"; return 1; }
 	rm -f "${proc_dir}"/b_*
 	"${ABL_ENGINE_BIN}" sum "${idx_new}" >/dev/null || { rm -f "${idx_new}"; return 1; }
 
@@ -189,6 +192,14 @@ native_swap_in()
 	# the first swap of a run keeps the index that was in service; a retry must not replace it with a bad one
 	[ -f "${idx}" ] && [ ! -e "${idx}.bk" ] && { ln -f "${idx}" "${idx}.bk" 2>/dev/null || cp -p "${idx}" "${idx}.bk" || return 1; }
 	chmod 0644 "${idx}.new"
+	# the companion file goes first: the filter takes it with the index it names (one that names another index is ignored)
+	if [ -f "${idx}.new.src" ]
+	then
+		chmod 0644 "${idx}.new.src"
+		mv -f "${idx}.new.src" "${idx}.src" || rm -f "${idx}.src"
+	else
+		rm -f "${idx}.src"
+	fi
 	mv -f "${idx}.new" "${idx}" || return 1
 	native_service_ensure "${1}" || return 1
 	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
@@ -201,7 +212,7 @@ native_restore()
 {
 	local idx sum
 	idx="$(native_index_path "${1}")" || return 1
-	rm -f "${idx}.new"
+	rm -f "${idx}.new" "${idx}.new.src"
 	[ -f "${idx}.bk" ] || return 1
 	mv -f "${idx}.bk" "${idx}" || return 1
 	[ -S "${ABL_ENGINE_SOCK}" ] || return 0
@@ -209,7 +220,7 @@ native_restore()
 	"${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" reload "${sum}" >/dev/null
 }
 
-native_drop_bk() { local idx; idx="$(native_index_path "${1}")" && rm -f "${idx}.bk" "${idx}.new"; }
+native_drop_bk() { local idx; idx="$(native_index_path "${1}")" && rm -f "${idx}.bk" "${idx}.new" "${idx}.new.src"; }
 
 # 1: set ID. The filter runs the index that is on disk, and a name that only the index blocks is blocked through dnsmasq.
 native_health()

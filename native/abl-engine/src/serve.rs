@@ -31,6 +31,25 @@ pub struct Idx {
     pub flags: u32,
     pub keys: Vec<u64>,
     pub sum: u64, // checksum of the file this index came from (0: none)
+    pub src: Option<Src>, // which list each key came from (companion file `<index>.src`); not in RAM, one byte is read per blocked query
+}
+
+pub struct Src {
+    file: std::fs::File,
+    off: u64,
+    pub names: Vec<String>,
+}
+
+impl Src {
+    /// list number (1-based into `names`) of the key at `pos`; 0: unknown
+    fn number(&self, pos: usize) -> u8 {
+        use std::os::unix::fs::FileExt;
+        let mut b = [0u8; 1];
+        match self.file.read_at(&mut b, self.off + pos as u64) {
+            Ok(1) => b[0],
+            _ => 0,
+        }
+    }
 }
 
 #[derive(PartialEq, Debug)]
@@ -43,12 +62,29 @@ pub enum Verdict {
 impl Idx {
     /// longest listed suffix wins; a block entry wins a tie with an exception
     pub fn verdict(&self, name: &[u8]) -> Verdict {
+        self.lookup(name).0
+    }
+
+    /// the number of the list that blocked `name` (see `Src`); 0: none or unknown
+    pub fn list_of(&self, pos: Option<usize>) -> u8 {
+        match (&self.src, pos) {
+            (Some(s), Some(p)) => s.number(p),
+            _ => 0,
+        }
+    }
+
+    pub fn list_name(&self, n: u8) -> Option<&str> {
+        self.src.as_ref()?.names.get((n as usize).checked_sub(1)?).map(|s| s.as_str())
+    }
+
+    /// verdict and, for a block, the position of the key that matched
+    pub fn lookup(&self, name: &[u8]) -> (Verdict, Option<usize>) {
         let mut start = 0;
         loop {
             let suf = &name[start..];
             let k = index::key(suf);
-            if self.keys.binary_search(&k).is_ok() {
-                return Verdict::Block;
+            if let Ok(p) = self.keys.binary_search(&k) {
+                return (Verdict::Block, Some(p));
             }
             // `*.d` blocks the strict subdomains of d only, never d itself
             let mut wk = 0;
@@ -60,13 +96,13 @@ impl Idx {
                 w[1] = b'.';
                 w[2..2 + n].copy_from_slice(&suf[..n]);
                 wk = index::key(&w[..2 + n]);
-                if self.keys.binary_search(&wk).is_ok() {
-                    return Verdict::Block;
+                if let Ok(p) = self.keys.binary_search(&wk) {
+                    return (Verdict::Block, Some(p));
                 }
             }
             // an exception `*.d` (server=/*.d/#) allows the strict subdomains of d, like a block `*.d` blocks them
             if self.keys.binary_search(&(k | 1)).is_ok() || (wk != 0 && self.keys.binary_search(&(wk | 1)).is_ok()) {
-                return Verdict::Allow;
+                return (Verdict::Allow, None);
             }
             match suf.iter().position(|&c| c == b'.') {
                 Some(p) => start += p + 1,
@@ -74,9 +110,9 @@ impl Idx {
             }
         }
         if self.flags & index::FLAG_WHITELIST != 0 {
-            Verdict::Block
+            (Verdict::Block, None)
         } else {
-            Verdict::Unlisted
+            (Verdict::Unlisted, None)
         }
     }
 }
@@ -239,7 +275,7 @@ fn open_index(cfg: &Config) -> (Idx, Option<(SystemTime, u64)>, &'static str) {
         put("skip-all");
     }
     eprintln!("abl-engine serve: WARNING no usable index: starting with an EMPTY index, nothing is blocked until a valid one appears");
-    (Idx { flags: 0, keys: vec![], sum: 0 }, seen, "empty")
+    (Idx { flags: 0, keys: vec![], sum: 0, src: None }, seen, "empty")
 }
 
 /// mtime (seconds) and size of a file: what a marker is about
@@ -250,9 +286,10 @@ fn sig(path: &str) -> String {
     }
 }
 
-fn load_index(path: &str) -> Result<Idx, String> {
+pub fn load_index(path: &str) -> Result<Idx, String> {
     let (flags, sum, keys) = index::read_sum(path)?;
-    Ok(Idx { flags, keys, sum })
+    let src = index::open_src(&format!("{}.src", path), sum, keys.len()).map(|(file, off, names)| Src { file, off, names });
+    Ok(Idx { flags, keys, sum, src })
 }
 
 fn ckey(q: &Query) -> CKey {
@@ -314,10 +351,10 @@ impl State {
     }
 
     /// `t0`: when the filter took the query; the time to a local answer (block, cache) is kept for the statistics
-    fn rec(&self, q: &Query, res: Res, t0: Instant) {
+    fn rec(&self, q: &Query, res: Res, t0: Instant, list: u8) {
         if let Some(st) = &self.stats {
             let now = now_secs();
-            st.record(now, q.client, q.qtype, &q.qname, res);
+            st.record_l(now, q.client, q.qtype, &q.qname, res, list);
             if res != Res::Forwarded {
                 st.local(now, t0.elapsed().as_micros() as u64);
             }
@@ -433,14 +470,16 @@ impl State {
                 return Err(Some(dns::null_answer(pkt, &q)));
             }
         }
-        if !self.paused.load(Relaxed) && idx.verdict(&q.qname) == Verdict::Block {
+        let (verdict, pos) = if self.paused.load(Relaxed) { (Verdict::Unlisted, None) } else { idx.lookup(&q.qname) };
+        if verdict == Verdict::Block {
             self.ctr.blocked.fetch_add(1, Relaxed);
-            self.rec(&q, Res::Blocked, t0);
+            let list = if self.stats.is_some() { idx.list_of(pos) } else { 0 };
+            self.rec(&q, Res::Blocked, t0, list);
             return Err(Some(dns::nxdomain(pkt, &q)));
         }
         if let Some(r) = self.cache_get(&q, pkt, tcp) {
             self.ctr.cached.fetch_add(1, Relaxed);
-            self.rec(&q, Res::Cached, t0);
+            self.rec(&q, Res::Cached, t0, 0);
             return Err(Some(r));
         }
         let uq = dns::upstream_query(pkt, &q);
@@ -452,7 +491,7 @@ impl State {
         match resp {
             Some(mut r) => {
                 self.ctr.forwarded.fetch_add(1, Relaxed);
-                self.rec(q, Res::Forwarded, Instant::now());
+                self.rec(q, Res::Forwarded, Instant::now(), 0);
                 if !tcp {
                     self.cache_put(q, &r);
                 }
@@ -855,11 +894,13 @@ fn control_reply(st: &State, line: &str) -> String {
     let Some(stats) = &st.stats else { return "ERROR: statistics are off\n".into() };
     let hosts = leases(&st.cfg.leases);
     let host = |a: &str| hosts.get(a).cloned();
+    let cur = st.idx.read().ok().and_then(|g| g.clone());
+    let list = |n: u8| cur.as_ref().and_then(|i| i.list_name(n).map(String::from));
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.as_slice() {
         ["summary"] => stats.summary(now_secs(), &host),
         ["page", f, n] | ["page", f, n, _] => match n.parse::<usize>() {
-            Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
+            Ok(n) => stats.page(f, n, w.get(3).copied().unwrap_or(""), &host, &list).unwrap_or_else(|e| format!("ERROR: {}\n", e)),
             Err(_) => "ERROR: page: a number\n".into(),
         },
         ["status"] => {
@@ -1000,7 +1041,7 @@ mod tests {
     fn idx(names: &[(&str, bool)], flags: u32) -> Idx {
         let mut k: Vec<u64> = names.iter().map(|(n, allow)| index::key(n.as_bytes()) | (*allow as u64)).collect();
         k.sort();
-        Idx { flags, keys: k, sum: 0 }
+        Idx { flags, keys: k, sum: 0, src: None }
     }
     #[test]
     fn longest_suffix_wins() {
@@ -1012,6 +1053,31 @@ mod tests {
         assert_eq!(i.verdict(b"deep.ok.bad.example"), Verdict::Block);
         assert_eq!(i.verdict(b"example"), Verdict::Unlisted);
         assert_eq!(i.verdict(b"good.example"), Verdict::Unlisted);
+    }
+    #[test]
+    fn the_list_of_a_block_comes_from_the_companion_file() {
+        let dir = format!("{}/abl-src-test-{}", std::env::temp_dir().display(), std::process::id());
+        let _ = std::fs::create_dir_all(&dir);
+        let ip = format!("{}/i", dir);
+        let mut ks = vec![index::key(b"ads.example"), index::key(b"track.example"), index::key(b"ok.example") | 1];
+        ks.sort();
+        index::write(&ip, 0, &ks).unwrap();
+        let sum = index::sum(&ip).unwrap();
+        let by = |k: u64| if k == index::key(b"ads.example") { 1u8 } else if k == index::key(b"track.example") { 2 } else { 0 };
+        let bytes: Vec<u8> = ks.iter().map(|&k| by(k)).collect();
+        index::write_src(&format!("{}.src", ip), sum, &["first".to_string(), "second".to_string()], &bytes).unwrap();
+        let i = load_index(&ip).unwrap();
+        let (v, pos) = i.lookup(b"x.track.example");
+        assert_eq!(v, Verdict::Block);
+        assert_eq!(i.list_name(i.list_of(pos)), Some("second"));
+        let (_, pos) = i.lookup(b"ads.example");
+        assert_eq!(i.list_name(i.list_of(pos)), Some("first"));
+        let (v, pos) = i.lookup(b"ok.example");
+        assert_eq!((v, i.list_of(pos)), (Verdict::Allow, 0));
+        // a companion of another index is ignored
+        index::write(&ip, 0, &[2, 4, 6]).unwrap();
+        assert!(load_index(&ip).unwrap().src.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn whitelist_default_deny() {
@@ -1231,7 +1297,7 @@ mod tests {
         let s = control_reply(&st, "summary");
         assert!(s.contains(" 1 1 0 0\n") && s.contains("top_blocked 1 www.blocked.example") && s.contains("top_client 1 10.0.0.5 laptop"), "{}", s);
         let p = control_reply(&st, "page blocked 0");
-        assert!(p.contains("\t10.0.0.5\tlaptop\tA\tb\twww.blocked.example\n") && p.ends_with("more 0\n"), "{}", p);
+        assert!(p.contains("\t10.0.0.5\tlaptop\tA\tb\twww.blocked.example\t-\n") && p.ends_with("more 0\n"), "{}", p);
         assert!(control_reply(&st, "page all x").starts_with("ERROR"));
         assert!(control_reply(&st, "status").contains("blocked=1"));
     }
@@ -1404,7 +1470,7 @@ mod tests {
     fn wildcard_blocks_strict_subdomains_only() {
         let mut k = vec![index::key(b"*.wild.test"), index::key(b"tie.test"), index::key(b"tie.test") | 1, index::key(b"sub.blk.test") | 1, index::key(b"blk.test")];
         k.sort();
-        let i = Idx { flags: index::FLAG_WILDCARD, keys: k, sum: 0 };
+        let i = Idx { flags: index::FLAG_WILDCARD, keys: k, sum: 0, src: None };
         assert_eq!(i.verdict(b"a.wild.test"), Verdict::Block);
         assert_eq!(i.verdict(b"b.a.wild.test"), Verdict::Block);
         assert_eq!(i.verdict(b"wild.test"), Verdict::Unlisted);
@@ -1416,17 +1482,17 @@ mod tests {
         // an exception `*.ok.test` inside a blocked `test`-less zone: strict subdomains only
         let mut k2 = vec![index::key(b"zone.test"), index::key(b"*.ok.zone.test") | 1];
         k2.sort();
-        let w = Idx { flags: index::FLAG_WILDCARD, keys: k2, sum: 0 };
+        let w = Idx { flags: index::FLAG_WILDCARD, keys: k2, sum: 0, src: None };
         assert_eq!(w.verdict(b"ok.zone.test"), Verdict::Block, "the exception covers strict subdomains only");
         assert_eq!(w.verdict(b"x.ok.zone.test"), Verdict::Allow);
         assert_eq!(w.verdict(b"other.zone.test"), Verdict::Block);
         let mut k3 = vec![index::key(b"*.ok.test") | 1];
         k3.sort();
-        let wl = Idx { flags: index::FLAG_WILDCARD | index::FLAG_WHITELIST, keys: k3, sum: 0 };
+        let wl = Idx { flags: index::FLAG_WILDCARD | index::FLAG_WHITELIST, keys: k3, sum: 0, src: None };
         assert_eq!(wl.verdict(b"x.ok.test"), Verdict::Allow, "whitelist mode: *.d lets the subdomains through");
         assert_eq!(wl.verdict(b"ok.test"), Verdict::Block);
         // without the flag the literal key is never probed
-        let j = Idx { flags: 0, keys: i.keys.clone(), sum: 0 };
+        let j = Idx { flags: 0, keys: i.keys.clone(), sum: 0, src: None };
         assert_eq!(j.verdict(b"a.wild.test"), Verdict::Unlisted);
     }
     #[test]
