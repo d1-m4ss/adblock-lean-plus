@@ -293,7 +293,7 @@ impl Stats {
     /// (bytes of RAM in use for the ring, first record time, hours kept)
     pub fn usage(&self) -> (usize, u64, usize) {
         let Ok(s) = self.0.lock() else { return (0, 0, 0) };
-        (s.ring_bytes, s.ring.front().map_or(s.hours.front().map_or(0, |h| h.t), |r| r.t), s.hours.len())
+        (s.ring_bytes, s.hours.front().map_or(0, |h| h.t), s.hours.len())
     }
 
     /// dump for a restart: counters survive a SIGTERM in /tmp (hours only; the ring is not kept)

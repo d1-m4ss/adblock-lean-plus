@@ -454,6 +454,7 @@ m_get_stats() {
 	$out
 	EOF
 	json_close_array
+	[ -f /etc/adblock-lean/uci-servers.saved ] && json_add_boolean native_stats 1
 	json_add_array top_allowed
 	while read -r k a b; do
 		[ "$k" = top_allowed ] || continue

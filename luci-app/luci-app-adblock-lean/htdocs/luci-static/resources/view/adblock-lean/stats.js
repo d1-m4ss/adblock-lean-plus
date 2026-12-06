@@ -28,7 +28,7 @@ function hhmm(ts) { var d = new Date(ts * 1000); return ('0' + d.getHours()).sli
 // the data covers less than 24 hours after a start (they are kept in RAM only)
 function sinceNote(st) {
 	var s = +st.since || 0;
-	return s && st.now - s < 86000 ? E('p', { 'style': 'font-size:90%;opacity:.8' }, [ T(_('Data since %s (the statistics start again after a reboot or a restart of the filter).').format(when(s, st.now))) ]) : '';
+	return s && st.now - s < 86400 ? E('p', { 'style': 'font-size:90%;opacity:.8' }, [ T(_('Data since %s (the statistics start again after a reboot or a restart of the filter).').format(when(s, st.now))) ]) : '';
 }
 function when(ts, now) {
 	var d = new Date(ts * 1000), t = d.toLocaleTimeString();
@@ -57,7 +57,7 @@ function svgText(x, y, txt, attrs) {
 }
 // a round top for the axis: 1, 2, 5 times a power of ten
 function niceMax(v) {
-	if (v <= 1) return 1;
+	if (v <= 1) return 2;
 	var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), f = v / p;
 	// steps that keep the half-way label a whole number: 1 2 4 6 8 10 (x power of ten)
 	return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 4 ? 4 : f <= 6 ? 6 : f <= 8 ? 8 : 10) * p;
@@ -82,7 +82,7 @@ function chart(slots, kind, unit) {
 	});
 	slots.forEach(function(s, i) {
 		var x = L + i * sw, hour = new Date(s.ts * 1000).getHours();
-		if (hour % 3 === 0) {
+		if (hour % 3 === 0 && i < n - 1) {
 			kids.push(svg('line', { x1: x + sw / 2, x2: x + sw / 2, y1: Tp + ph, y2: Tp + ph + 4, stroke: 'currentColor', 'stroke-opacity': .5 }));
 			kids.push(svgText(x + sw / 2, H - 6, hhmm(s.ts), { 'text-anchor': 'middle' }));
 		}
@@ -198,10 +198,10 @@ return view.extend({
 				E('h4', {}, _('Most blocked names')),
 				table([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ t[0], fmtInt(t[1]) ]; }), _('None yet'))
 			]),
-			E('div', { 'style': 'flex:2;min-width:18em' }, [
+			st.native_stats ? E('div', { 'style': 'flex:2;min-width:18em' }, [
 				E('h4', {}, _('Most requested names (allowed)')),
 				table([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ t[0], fmtInt(t[1]) ]; }), _('None yet'))
-			]),
+			]) : '',
 			E('div', { 'style': 'flex:1;min-width:14em' }, [
 				E('h4', {}, _('Busiest devices')),
 				table([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {

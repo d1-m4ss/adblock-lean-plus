@@ -45,6 +45,13 @@ fresh "127.0.0.1#5053"; run apply >/dev/null; uci -c "${T}/conf" -q delete dhcp.
 run apply >/dev/null; check "original cachesize survives a second apply" "$(cat "${T}/cs")" "1000"
 fresh "127.0.0.1#5053"; uci -c "${T}/conf" set dhcp.@dnsmasq[0].dnssec=1; uci -c "${T}/conf" commit dhcp
 out="$(run apply)"; check "refused with dnssec" "$(servers)" "127.0.0.1#5053"
+# the servers put back by hand, then revert: cachesize and the saved files must not stay behind
+fresh "127.0.0.1#5053"; run apply >/dev/null; uci -c "${T}/conf" -q delete dhcp.@dnsmasq[0].server; uci -c "${T}/conf" add_list dhcp.@dnsmasq[0].server=127.0.0.1#5053; uci -c "${T}/conf" commit dhcp
+check "revert after a manual revert of the servers" "$(run revert)" "reverted (cachesize only)"
+check "  cachesize back, saved files gone" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize) $([ -e "${T}/cs" ] || [ -e "${T}/saved" ] && echo left || echo gone)" "1000 gone"
+# dnssec on an already applied router: refused before anything changes
+fresh "127.0.0.1#5053"; run apply >/dev/null; uci -c "${T}/conf" set dhcp.@dnsmasq[0].dnssec=1; uci -c "${T}/conf" set dhcp.@dnsmasq[0].cachesize=500; uci -c "${T}/conf" commit dhcp; rm -f "${T}/cs"
+run apply >/dev/null; check "dnssec refused also when applied" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize)" "500"
 # refusals: nothing changes
 fresh "127.0.0.1#5053" 0; out="$(run apply)"; check "refused without noresolv" "$(servers)|${out##*: }" "127.0.0.1#5053|resolvers of the ISP would bypass the filter"
 fresh "8.8.8.8"; run apply >/dev/null; check "refused: a non-loopback general server" "$(servers)" "8.8.8.8"

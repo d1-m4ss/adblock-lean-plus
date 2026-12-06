@@ -43,6 +43,7 @@ status)
 	[ "$(general)" = "${FILTER}" ] && echo applied || echo "not applied"
 	;;
 apply)
+	[ "$(P -q get abldhcp.@dnsmasq[0].dnssec)" = 1 ] && die "dnssec is on: dnsmasq needs its cache then"
 	if [ "$(general)" = "${FILTER}" ]; then
 		# applied by an earlier version: only dnsmasq's own cache is still to be given up
 		[ -s "${CSAVED}" ] && { echo "already applied"; exit 0; }
@@ -54,7 +55,6 @@ apply)
 		set_list $(domain_specific) $(general)
 		echo "applied (cachesize moved)"; exit 0
 	fi
-	[ "$(P -q get abldhcp.@dnsmasq[0].dnssec)" = 1 ] && die "dnssec is on: dnsmasq needs its cache then"
 	[ -x "${BIN}" ] && "${BIN}" --version >/dev/null 2>&1 || die "binary ${BIN} is missing or does not run: refusing to point dnsmasq at the filter"
 	[ "$(P -q get abldhcp.@dnsmasq[0].noresolv)" = 1 ] || die "noresolv is not 1: resolvers of the ISP would bypass the filter"
 	case "$(R -q get https-dns-proxy.config.dnsmasq_config_update)" in ''|-) ;; *) die "https-dns-proxy.config.dnsmasq_config_update is not '-': it would rewrite the server list" ;; esac
@@ -79,7 +79,19 @@ apply)
 	echo applied
 	;;
 revert)
-	[ "$(general)" = "${FILTER}" ] || { echo "not applied"; exit 0; }
+	if [ "$(general)" != "${FILTER}" ]; then
+		# the servers were put back by hand: what is left of the change is dnsmasq's cachesize (and the saved files)
+		if [ -s "${CSAVED}" ]; then
+			cs="$(cat "${CSAVED}")"
+			if [ "${cs}" = - ]; then P -q delete abldhcp.@dnsmasq[0].cachesize; else P set "abldhcp.@dnsmasq[0].cachesize=${cs}"; fi
+			# shellcheck disable=SC2046
+			set_list $(domain_specific) $(general)
+			rm -f "${SAVED}" "${CSAVED}"
+			echo "reverted (cachesize only)"; exit 0
+		fi
+		rm -f "${SAVED}"
+		echo "not applied"; exit 0
+	fi
 	[ -s "${SAVED}" ] || die "no saved server list (${SAVED}): can not revert"
 	if [ -s "${CSAVED}" ]; then
 		cs="$(cat "${CSAVED}")"
