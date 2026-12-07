@@ -528,7 +528,7 @@ if [ -e /etc/init.d/adblock-lean-stats ]; then
 fi
 restart_for_log=0
 ! ls /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf >/dev/null 2>&1 || { rm -f /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf; restart_for_log=1; }
-rm -rf /tmp/abl-stats /var/run/dnsmasq/abl-q.* /usr/lib/adblock-lean/abl-stats-parse.awk /usr/lib/adblock-lean/abl-native-switch.sh
+rm -rf /tmp/abl-stats /tmp/abl-stats.state /var/run/abl-engine/state /var/run/dnsmasq/abl-q.* /usr/lib/adblock-lean/abl-stats-parse.awk /usr/lib/adblock-lean/abl-native-switch.sh
 rm -f "$CFG"/boot-cs.*
 md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh \
 	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh /usr/lib/adblock-lean/abl-native.sh > "$CFG/abl-reg.md5" || die "can not register files"

@@ -185,7 +185,12 @@ native_drop_bk 01; check "drop_bk" "$(ls "${ABL_ENGINE_IDXDIR}" | grep -c '\.bk$
 printf 'address=/x/#\n' > "${T}/inst.conf"; set_params 01 install_path="${T}/inst.conf"
 ABL_RUN_DIR="${T}/run"; mkdir -p "${ABL_RUN_DIR}"
 get_md5() { eval "${1}=\"\$(md5sum \"\${2}\" | cut -d' ' -f1)\""; }
+FAKE_PIDS="200 100"; pidof() { echo "${FAKE_PIDS}"; }
 native_conf_unchanged 01; check "no note yet: changed" "${?}" "1"
+get_md5 m "${T}/inst.conf"; echo "${m}" > "${ABL_RUN_DIR}/native-conf-md5.01"
+native_conf_unchanged 01; check "a note without pids (an older version): changed" "${?}" "1"
+native_note_conf 01; FAKE_PIDS="300 100"; native_conf_unchanged 01; check "dnsmasq restarted since: changed" "${?}" "1"
+FAKE_PIDS="100 200"; native_conf_unchanged 01; check "same processes in another order: unchanged" "${?}" "0"
 native_note_conf 01; native_conf_unchanged 01; check "same file after a successful update: unchanged" "${?}" "0"
 printf 'address=/y/#\n' > "${T}/inst.conf"; native_conf_unchanged 01; check "another file: changed" "${?}" "1"
 

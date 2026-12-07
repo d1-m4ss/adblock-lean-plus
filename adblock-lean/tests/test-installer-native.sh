@@ -30,4 +30,32 @@ SERVERS="127.0.0.1#5359 127.0.0.1#5300"
 check "the filter next to another server" "$(r)" no
 SERVERS="1.1.1.1"
 check "a plain server" "$(r)" no
+# the uninstaller sees the proxies behind the filter (else it removes them and leaves dnsmasq pointing at nothing)
+for f in doh_ports is_proxy servers_of uses_proxies; do
+	awk -v f="$f" 'index($0, f "() {") == 1 { p = 1 } p { print } p && /^}/ { exit }' "$B/uninstall.sh"
+done > "$T/u.sh"
+. "$T/u.sh" || exit 1
+u() { uses_proxies cfg && echo yes || echo no; }
+printf "127.0.0.1#5053\n127.0.0.1#5054\n" > "$T/uci-servers.saved"
+SERVERS="127.0.0.1#5359"
+check "uninstall: the proxies behind the filter are seen" "$(u)" yes
+echo 9.9.9.9 > "$T/uci-servers.saved"
+check "uninstall: plain servers behind the filter" "$(u)" no
+# a removal that stops half way puts the filter back; while it runs, a start of the blocker does not
+awk '$0 == "restore_dhcp() {" { p = 1 } p { print } p && /^}/ { exit }' "$B/uninstall.sh" > "$T/r.sh"
+awk '$0 == "native_dns_ensure()" { p = 1 } p { print } p && /^}/ { exit }' "$B/adblock-lean/usr/lib/adblock-lean/abl-native.sh" > "$T/e.sh"
+. "$T/r.sh" && . "$T/e.sh" || exit 1
+say() { echo "$*"; }
+rr() { ( uci() { :; }; cp() { :; }; resolves() { [ "${DEAD:-0}" = 0 ]; }; sh() { echo "sh $2" >> "$T/calls"; }; DHCP_BAK="$T/bak"; : > "$T/calls"; refilter=$1; restore_dhcp >/dev/null; cat "$T/calls" ); }
+check "abort after the filter was taken out: applied again" "$(rr 1)" "sh apply"
+check "abort without the filter: not applied" "$(rr 0)" ""
+check "the filter back but names do not resolve: taken out again" "$(DEAD=1; rr 1)" "sh apply
+sh revert"
+e() { ( sh() { echo "$2" >> "$T/calls"; [ "$2" != apply ] || return 1; }; ABL_ENGINE_BIN=/bin/sh ABL_UNINSTALL_MARK="$T/mark"; : > "$T/calls"; native_dns_ensure; echo $(cat "$T/calls") ); }
+echo $$ > "$T/mark"
+check "while the uninstaller runs: not applied" "$(e)" status
+echo 999999 > "$T/mark"
+check "a mark left behind does not block" "$(e)" "status apply"
+rm -f "$T/mark"
+check "no mark at all does not block" "$(e)" "status apply"
 if [ "$fails" = 0 ]; then echo "PASS $n/$n"; else echo "FAIL $fails/$n"; exit 1; fi

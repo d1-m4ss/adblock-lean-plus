@@ -89,8 +89,13 @@ is_proxy() { # server entry
 	case " $(doh_ports) " in *" ${1#*#} "*) return 0 ;; esac
 	return 1
 }
+servers_of() { # instance: its upstream servers; behind the DNS filter, the ones saved from before it
+	_l=$(uci -q get "dhcp.$1.server")
+	case " $_l " in *' 127.0.0.1#5359 '*) [ -f "$CFG/uci-servers.saved" ] && _l=$(cat "$CFG/uci-servers.saved") ;; esac
+	echo $_l
+}
 uses_proxies() { # instance
-	for _s in $(uci -q get "dhcp.$1.server"); do is_proxy "$_s" && return 0; done
+	for _s in $(servers_of "$1"); do is_proxy "$_s" && return 0; done
 	return 1
 }
 # the time server names a plain-DNS exception can be for
@@ -118,6 +123,16 @@ restore_dhcp() {
 	else
 		say "  WARNING: could not restore the DNS settings, a copy is in $DHCP_BAK"
 	fi
+	# the DNS filter was taken out for this change, and the blocker stays: put it back
+	[ "$refilter" = 1 ] || return 0
+	if sh /usr/lib/adblock-lean/abl-native-uci.sh apply >/dev/null 2>&1; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		_port=$(uci -q get 'dhcp.@dnsmasq[0].port')
+		resolves "${_port:-53}" && { say "  the DNS filter is back in place"; return 0; }
+		sh /usr/lib/adblock-lean/abl-native-uci.sh revert >/dev/null 2>&1
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	fi
+	say "  WARNING: blocking is off, run adblock-lean-plus-update"
 }
 # every instance in $PROXY_USERS gets other upstreams: its remaining ones, else the internet connection's,
 # else a public resolver; if none of that resolves, the old settings come back and the script stops
@@ -199,18 +214,21 @@ if [ "$doh" = 1 ]; then
 else
 	REMOVE_DOH=0
 fi
-PROXY_USERS=''
-if [ "$REMOVE_DOH" = 1 ]; then
-	for i in $(instances); do uses_proxies "$i" && PROXY_USERS="$PROXY_USERS $i"; done
-elif [ "$doh" = 0 ]; then
-	# the proxies are gone already (a firmware upgrade drops added packages) but dnsmasq still forwards to them
-	for i in $(instances); do
-		uses_proxies "$i" || continue
-		answers=0
-		for pt in $(doh_ports); do nslookup -type=a -port="$pt" openwrt.org 127.0.0.1 >/dev/null 2>&1 && answers=1; done
-		[ "$answers" = 1 ] || PROXY_USERS="$PROXY_USERS $i"
-	done
-fi
+find_proxy_users() {
+	PROXY_USERS=''
+	if [ "$REMOVE_DOH" = 1 ]; then
+		for i in $(instances); do uses_proxies "$i" && PROXY_USERS="$PROXY_USERS $i"; done
+	elif [ "$doh" = 0 ]; then
+		# the proxies are gone already (a firmware upgrade drops added packages) but dnsmasq still forwards to them
+		for i in $(instances); do
+			uses_proxies "$i" || continue
+			answers=0
+			for pt in $(doh_ports); do nslookup -type=a -port="$pt" openwrt.org 127.0.0.1 >/dev/null 2>&1 && answers=1; done
+			[ "$answers" = 1 ] || PROXY_USERS="$PROXY_USERS $i"
+		done
+	fi
+}
+find_proxy_users
 
 step "Plan: what will be done now"
 row() { printf '  %-20s %s\n' "$1:" "$2"; }
@@ -230,9 +248,28 @@ if [ "$INTERACTIVE" = 1 ]; then
 	ask CONFIRM 0 "Uninstall now?"
 	[ "$CONFIRM" = 1 ] || { say "Cancelled, nothing was changed."; exit 0; }
 fi
-failed=''
+failed='' refilter=0
 # from here on a lost SSH session must not leave the removal half done
 trap '' HUP PIPE
+
+# dnsmasq gets its own upstream servers back from the DNS filter first: only then can it be taken off the proxies.
+# When that fails, nothing of the filter is removed, and the proxies behind it stay.
+native_ok=1
+# a list update or WAN event during the removal must not put the filter back (checked by native_dns_ensure)
+echo $$ > /var/run/abl-uninstalling
+trap 'rm -f /var/run/abl-uninstalling' EXIT
+if [ -f "$CFG/uci-servers.saved" ]; then
+	step "DNS filter"
+	was=$(sh /usr/lib/adblock-lean/abl-native-uci.sh status 2>/dev/null)
+	if [ -f /usr/lib/adblock-lean/abl-native-uci.sh ] && sh /usr/lib/adblock-lean/abl-native-uci.sh revert 2>&1 | sed 's/^/  /' | grep -qE 'reverted|not applied'; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		[ "$was" != applied ] || refilter=1
+		find_proxy_users	# the list as the revert left it
+	else
+		native_ok=0 PROXY_USERS='' REMOVE_DOH=0 failed=dns-filter
+		say "  WARNING: could not give dnsmasq its own upstream servers back; the DNS filter and the proxies are left installed"
+	fi
+fi
 
 if [ -n "$PROXY_USERS" ]; then
 	step "DNS settings"
@@ -248,23 +285,12 @@ if [ "$blocker" = 1 ]; then
 		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off 2>&1 | grep -E "ERROR|WARNING|changed" | sed 's/^/  /'
 		[ ! -f "$CFG/doh-block" ] || doh_ok=0
 	fi
-	# engine=native: the only upstream of dnsmasq is the filter. The DoH proxies go back first (the filter is removed below);
-	# when that fails, nothing of the native engine is removed.
-	native_ok=1
-	if [ -f "$CFG/uci-servers.saved" ]; then
-		if [ -f /usr/lib/adblock-lean/abl-native-uci.sh ] && sh /usr/lib/adblock-lean/abl-native-uci.sh revert 2>&1 | sed 's/^/  /' | grep -q reverted; then
-			/etc/init.d/dnsmasq restart >/dev/null 2>&1
-		else
-			native_ok=0
-			say "  WARNING: could not give dnsmasq its own upstream servers back; the native engine is left installed"
-		fi
-	fi
 	# statistics setting; and what versions with the dnsmasq engine left (collector service, query log)
 	[ ! -x /etc/init.d/adblock-lean-stats ] || { /etc/init.d/adblock-lean-stats disable; /etc/init.d/adblock-lean-stats stop; } >/dev/null 2>&1
 	if ls /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf >/dev/null 2>&1; then
 		rm -f /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf; /etc/init.d/dnsmasq restart >/dev/null 2>&1
 	fi
-	rm -rf /tmp/abl-stats /var/run/dnsmasq/abl-q.* "$CFG/stats"
+	rm -rf /tmp/abl-stats /tmp/abl-stats.state /var/run/dnsmasq/abl-q.* "$CFG/stats"
 	rm -f /etc/init.d/adblock-lean-stats
 	# adblock-lean's own uninstall: stops filtering, removes scripts, boot and cron entries and addnmounts.
 	# It always keeps the settings here: they (and the DoH marker among them) go at the end, once all else worked.

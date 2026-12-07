@@ -32,7 +32,7 @@ function hhmm(ts) { return liststatus.fmtTime(ts, 'hm'); }
 // the data covers less than 24 hours after a start (they are kept in RAM only)
 function sinceNote(st) {
 	var s = +st.since || 0;
-	return s && st.now - s < 86400 ? E('p', { 'style': 'font-size:90%;opacity:.8' }, [ T(_('Data since %s. A restart of the filter keeps the counters and top lists; the query log starts again. A reboot clears all.').format(when(s, st.now))) ]) : '';
+	return s && st.now - s < 86400 ? E('p', { 'style': 'font-size:90%;opacity:.8' }, [ T(_('Data since %s (the statistics start again after a reboot or a restart of the filter).').format(when(s, st.now))) ]) : '';
 }
 // today: the time only; else the date too
 function when(ts, now) {
@@ -199,7 +199,7 @@ return view.extend({
 		} });
 		var sub = 'display:block;margin:.45em 0 0 3.4em';
 		return E([], [
-			E('p', {}, _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and cleared by a reboot; a restart of the filter keeps the counters and top lists, not the query log. The filter counts the queries it answers; dnsmasq logs nothing.')),
+			E('p', {}, _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and started anew after a reboot or a restart of the filter. The filter counts the queries it answers; dnsmasq logs nothing.')),
 			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Switch it off and on again to restart.').format(st.stopped)) ]) : '',
 			E('div', { 'style': 'display:flex;gap:.7em;align-items:center' }, [
 				sw,

@@ -344,19 +344,19 @@ impl State {
     }
 
     /// EWMA of the round trip; a timeout or SERVFAIL/REFUSED adds a penalty that decays by itself
-    fn note(&self, i: usize, ok: bool, us: u64) {
+    fn note(&self, i: usize, ok: bool, us: u64, name: &[u8]) {
         let u = &self.ups[i];
         let old = u.ewma_us.load(Relaxed);
         let new = if ok { (old * 7 + us) / 8 } else { (old + 2_000_000).min(10_000_000) };
         u.ewma_us.store(new, Relaxed);
-        if let Some(st) = &self.stats {
+        if let Some(st) = self.stats.as_ref().filter(|_| !crate::stats::own_check(name)) {
             st.upstream(i, if ok { Some(us / 1000) } else { None }, now_secs());
         }
     }
 
     /// `t0`: when the filter took the query; the time to a local answer (block, cache) is kept for the statistics
     fn rec(&self, q: &Query, res: Res, t0: Instant, list: Option<Arc<str>>) {
-        if let Some(st) = &self.stats {
+        if let Some(st) = self.stats.as_ref().filter(|_| !crate::stats::own_check(&q.qname)) {
             let now = now_secs();
             st.record_l(now, q.client, q.qtype, &q.qname, res, list);
             if res != Res::Forwarded {
@@ -444,14 +444,14 @@ impl State {
             match r {
                 Ok(r) if r.len() >= 12 && r[..2] == uq[..2] && dns::same_question(&r, uq, q.qend) => {
                     if Self::bad_rcode(&r) {
-                        self.note(i, false, 0);
+                        self.note(i, false, 0, &q.qname);
                         last_bad = Some(r);
                     } else {
-                        self.note(i, true, t.elapsed().as_micros() as u64);
+                        self.note(i, true, t.elapsed().as_micros() as u64, &q.qname);
                         return Some(r);
                     }
                 }
-                _ => self.note(i, false, 0),
+                _ => self.note(i, false, 0, &q.qname),
             }
         }
         last_bad
@@ -575,7 +575,7 @@ impl State {
                 }
                 p.last_bad = Some(b);
             }
-            Why::SendFail => self.note(p.cur, false, 0),
+            Why::SendFail => self.note(p.cur, false, 0, &p.q.qname),
         }
         let alive = p.started.elapsed() < Duration::from_millis(TOTAL_MS);
         let cand = if alive && !p.waiting { self.order().into_iter().find(|i| !p.tried.contains(i)) } else { None };
@@ -658,17 +658,17 @@ impl State {
             Ok(done) => {
                 let pos = |i: usize| done.tried.iter().position(|&x| x == i);
                 let took = pos(j).map_or(Duration::ZERO, |k| done.asked_at[k].elapsed());
-                self.note(j, true, took.as_micros() as u64);
+                self.note(j, true, took.as_micros() as u64, &done.q.qname);
                 // upstreams that got far more time than the winner needed, and said nothing, are penalised;
                 // SERVFAIL givers are penalised because someone else could answer
                 let slack = took * 2 + Duration::from_millis(200);
                 for &y in &done.timed_out {
                     if y != j && pos(y).map_or(false, |k| done.asked_at[k].elapsed() > slack) {
-                        self.note(y, false, 0);
+                        self.note(y, false, 0, &done.q.qname);
                     }
                 }
                 for &y in done.bad_from.iter().filter(|&&y| y != j) {
-                    self.note(y, false, 0);
+                    self.note(y, false, 0, &done.q.qname);
                 }
                 let r = self.finish(&done.pkt, &done.q, Some(buf.to_vec()), false);
                 let _ = done.sock.send_to(&r, done.client);

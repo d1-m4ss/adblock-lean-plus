@@ -42,6 +42,10 @@ native_dns_ensure()
 {
 	local i=0 uci_sh="${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh"
 	[ "$(sh "${uci_sh}" status 2>/dev/null)" = applied ] && return 0
+	# the uninstaller is running (its pid is in the file): it took the filter out on purpose
+	local pid
+	pid="$(cat "${ABL_UNINSTALL_MARK:-/var/run/abl-uninstalling}" 2>/dev/null)"
+	[ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null && return 0	# BusyBox: kill -0 "" succeeds
 	[ -x "${ABL_ENGINE_BIN}" ] && sh "${uci_sh}" apply >/dev/null 2>&1 || return 0
 	log_msg "Putting the DNS filter back between dnsmasq and the DoH proxies."
 	"${ABL_ENGINE_INIT}" enable >/dev/null 2>&1
@@ -247,7 +251,11 @@ native_health()
 
 # The md5 of the dnsmasq file that dnsmasq runs with, and the dnsmasq processes which run with it: another restart in
 # between may have loaded another file (tmpfs: gone after a reboot, then dnsmasq is restarted once).
-native_dnsmasq_pids() { pidof dnsmasq | tr ' ' '\n' | sort -n | tr '\n' ' '; }
+native_dnsmasq_pids() # the router's dnsmasq, not this plugin's forwarder
+{
+	local p
+	for p in $(pidof dnsmasq); do grep -qs forwarder.conf "/proc/${p}/cmdline" || echo "${p}"; done | sort -n | tr '\n' ' '
+}
 native_note_conf()
 {
 	local m
@@ -263,7 +271,7 @@ native_conf_unchanged()
 	get_params "${1}" install_path
 	get_md5 m "${install_path}" || return 1
 	read -r old pids 2>/dev/null < "${ABL_RUN_DIR}/native-conf-md5.${1}" || return 1
-	[ -n "${m}" ] && [ "${old}" = "${m}" ] && [ "${pids% }" = "$(native_dnsmasq_pids | sed 's/ $//')" ]
+	[ -n "${m}" ] && [ "${old}" = "${m}" ] && [ -n "${pids}" ] && [ "${pids% }" = "$(native_dnsmasq_pids | sed 's/ $//')" ]
 }
 
 # dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size).
