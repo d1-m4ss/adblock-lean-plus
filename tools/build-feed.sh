@@ -2,7 +2,7 @@
 # Builds the apk packages and the signed index of the adblock-lean-plus feed. Runs inside an Alpine container
 # (apk-tools 3), as root, so that the files in the packages belong to root:
 #   docker run --rm -v "$PWD:/src:ro" -v "<dir with abl-engine>:/eng:ro" -v "<dir with key.pem>:/key:ro" \
-#     -v "<output>:/out" alpine:3.23 sh /src/tools/build-feed.sh /eng/abl-engine-aarch64-musl /key/key.pem /out
+#     -v "<output>:/out" alpine:3.25 sh /src/tools/build-feed.sh /eng/abl-engine-aarch64-musl /key/key.pem /out
 # Output: /out/adblock-lean-plus.pem (public key) and /out/apk/<arch>/{packages.adb,*.apk}
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
@@ -41,11 +41,16 @@ script() { # file body
 }
 script post-install 'sh /usr/lib/adblock-lean/abl-pkg.sh install'
 script post-upgrade 'sh /usr/lib/adblock-lean/abl-pkg.sh upgrade'
-# a running list update is left to finish before its scripts are replaced or removed
+# a running list update is left to finish before its scripts are installed over, replaced or removed
 wait_update='i=0
-while p=$(cut -d" " -f1 /tmp/abl-pid/adblock-lean.pid 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ "$i" -lt 600 ]; do
-	sleep 5; i=$((i + 5))
-done'
+busy() {
+	for f in /tmp/abl-pid/adblock-lean.pid /tmp/abl-pid-encdns.lock/pid; do
+		p=$(cut -d" " -f1 "$f" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0
+	done
+	return 1
+}
+while busy && [ "$i" -lt 600 ]; do sleep 5; i=$((i + 5)); done'
+script pre-install "$wait_update"
 script pre-upgrade "$wait_update"
 script pre-deinstall "$wait_update
 sh /usr/lib/adblock-lean/abl-pkg.sh remove"
@@ -63,7 +68,7 @@ for arch in $ARCHES; do
 '
 	apk mkpkg $(info adblock-lean-plus "$arch") --info "description:DNS ad blocker for dnsmasq with a small DNS filter" \
 		--info "depends:gawk sed coreutils-sort" \
-		--script "post-install:$work/post-install" --script "pre-upgrade:$work/pre-upgrade" \
+		--script "pre-install:$work/pre-install" --script "post-install:$work/post-install" --script "pre-upgrade:$work/pre-upgrade" \
 		--script "post-upgrade:$work/post-upgrade" --script "pre-deinstall:$work/pre-deinstall" \
 		--files "$work/engine" --output "$d/adblock-lean-plus-$ver.apk"
 	apk mkpkg $(info luci-app-adblock-lean-plus noarch) --info "description:LuCI pages for adblock-lean-plus" \

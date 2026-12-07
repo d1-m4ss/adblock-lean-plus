@@ -30,8 +30,14 @@ main() {
 		rm -f /tmp/ablp-key.pem
 		return 1
 	fi
-	mkdir -p "${key%/*}" && mv /tmp/ablp-key.pem "$key" && chmod 644 "$key" || return 1
 	line=$feed/apk/$DISTRIB_ARCH/packages.adb
+	# a feed line that does not work would make every later 'apk update' fail
+	if ! wget -q -T 30 -O /dev/null "$line"; then
+		echo "ERROR: no packages for $DISTRIB_ARCH at $line"
+		rm -f /tmp/ablp-key.pem
+		return 1
+	fi
+	mkdir -p "${key%/*}" && mv /tmp/ablp-key.pem "$key" && chmod 644 "$key" || return 1
 	grep -qxF "$line" "$list" 2>/dev/null || echo "$line" >> "$list" || return 1
 
 	pkgs=adblock-lean-plus

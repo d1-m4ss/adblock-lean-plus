@@ -1,4 +1,4 @@
-> **adblock-lean-plus:** this directory is a modified copy of [lynxthecat/adblock-lean](https://github.com/lynxthecat/adblock-lean) (branch `next-version`). Install it with `../install.sh`, not with the upstream installer described below (that installs the upstream version), and do not use `service adblock-lean update` (disabled in this fork). Changes: [FORK-NOTES.md](FORK-NOTES.md).
+> **adblock-lean-plus:** this directory is a modified copy of [lynxthecat/adblock-lean](https://github.com/lynxthecat/adblock-lean) (branch `next-version`). Install it as described in `../README.md`, not with the upstream installer described below (that installs the upstream version), and do not use `service adblock-lean update` (disabled in this fork). Changes: [FORK-NOTES.md](FORK-NOTES.md).
 
 # ⚔ adblock-lean
 

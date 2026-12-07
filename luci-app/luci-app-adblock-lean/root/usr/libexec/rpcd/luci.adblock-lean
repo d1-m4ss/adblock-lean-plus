@@ -387,6 +387,7 @@ m_set_encrypted_dns() {
 		*) reply_fail "enable must be 0 or 1"; return ;;
 	esac
 	[ -f "$PKG_SCRIPT" ] || { reply_fail "the switch is not installed"; return; }
+	! stats_running || { reply_fail "the statistics switch is working, try again when it has finished"; return; }
 	! is_busy || { reply_fail "adblock-lean is busy, try again when it has finished"; return; }
 	# it installs a package and restarts DNS: detach and let the page poll
 	( setsid sh "$PKG_SCRIPT" "$action" </dev/null >"$ENC_LOG" 2>&1 & )

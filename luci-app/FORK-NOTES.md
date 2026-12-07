@@ -53,7 +53,7 @@ the list table, an extra row for a list that was not loaded.
 
 ## Install by hand (stand / router)
 
-Use `../install.sh --gui root@<router>`, or by hand:
+Users get the `luci-app-adblock-lean-plus` package (see `../README.md`). To try changes on a test router, by hand:
 
     scp -O -r luci-app-adblock-lean/root/* root@<router>:/      # -O: OpenWrt's dropbear has no sftp-server
     scp -O -r luci-app-adblock-lean/htdocs/* root@<router>:/www/

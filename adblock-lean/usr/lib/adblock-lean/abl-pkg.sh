@@ -4,7 +4,7 @@
 #   upgrade    after 'apk upgrade': settings and the "start at boot" choice are kept
 #   remove     before 'apk del': dnsmasq gets working DNS servers back, then the blocker is taken out
 #   doh-on     https-dns-proxy (installed if needed) becomes dnsmasq's upstream
-#   doh-off    dnsmasq goes back to the DNS servers of the internet connection
+#   doh-off    dnsmasq goes back to its own servers, else to those of the internet connection
 #   doh-status prints installed=0|1 and state=on|off
 # SPDX-License-Identifier: GPL-2.0-only
 set -u
@@ -19,6 +19,7 @@ DOH_INIT=/etc/init.d/https-dns-proxy
 DOH_CFG=/etc/config/https-dns-proxy
 DOH_TEMPLATE=/usr/share/adblock-lean/https-dns-proxy
 DOH_MARK=$CFG/doh-added-by-installer
+DOH_REPLACED=$CFG/doh-replaced.saved
 DOH_LOCK=/tmp/abl-pid-encdns.lock
 DHCP_BAK=/tmp/adblock-lean-plus-dhcp.bak
 NTP_DNS='1.1.1.1 1.0.0.1'
@@ -52,14 +53,29 @@ restart_dnsmasq() { /etc/init.d/dnsmasq restart >/dev/null 2>&1; }
 
 filter_applied() { [ "$(sh "$UCI_SH" status 2>/dev/null)" = applied ]; }
 
-# the filter goes between dnsmasq and its upstream servers; names that stop resolving: undone
+engine_answers() { "$BIN" ctl /var/run/abl-engine/ctl.sock status >/dev/null 2>&1; }
+
+# waits until the process is gone, so that a later start is not mistaken for it
+engine_stop() {
+	"$ENGINE_INIT" stop >/dev/null 2>&1
+	_n=0
+	while [ "$_n" -lt 20 ] && engine_answers; do sleep 1; _n=$((_n + 1)); done
+}
+
+# the filter goes between dnsmasq and its upstream servers
 filter_on() {
 	filter_applied && return 0
 	_why=$(sh "$UCI_SH" apply 2>&1) || { warn "DNS filter not set up, nothing is blocked: ${_why#abl-native-uci: }"; return 1; }
+	engine_up
+}
+
+# (re)starts the filter and checks that names resolve through it; else dnsmasq goes back to its own servers
+engine_up() {
+	engine_stop
 	"$ENGINE_INIT" enable >/dev/null 2>&1
-	"$ENGINE_INIT" restart >/dev/null 2>&1
+	"$ENGINE_INIT" start >/dev/null 2>&1
 	_n=0
-	until "$BIN" ctl /var/run/abl-engine/ctl.sock status >/dev/null 2>&1; do
+	until engine_answers; do
 		_n=$((_n + 1)); [ "$_n" -lt 20 ] || break; sleep 1
 	done
 	[ "$_n" -lt 20 ] && restart_dnsmasq && { [ "$PORT" = 0 ] || resolves "$PORT" openwrt.org 20; } && return 0
@@ -74,10 +90,7 @@ filter_off() {
 	[ -f "$CFG/uci-servers.saved" ] || return 0
 	sh "$UCI_SH" revert 2>&1 | grep -qE 'reverted|not applied' || return 1
 	restart_dnsmasq || return 1
-	# stopped, so that filter_on waits for a new process and not for this one
-	"$ENGINE_INIT" stop >/dev/null 2>&1
-	_n=0
-	while [ "$_n" -lt 20 ] && "$BIN" ctl /var/run/abl-engine/ctl.sock status >/dev/null 2>&1; do sleep 1; _n=$((_n + 1)); done
+	engine_stop
 	return 0
 }
 
@@ -146,6 +159,8 @@ dns_to_proxies() {
 	cp /etc/config/dhcp "$DHCP_BAK" || return 1
 	set -f
 	_rv=0 _added=''
+	_active=0; doh_active && _active=1
+	_old=$(upstreams) _nr=$(uci -q get "dhcp.$INSTANCE.noresolv")
 	for _s in $(upstreams); do uci del_list "dhcp.$INSTANCE.server=$_s" || _rv=1; done
 	for _pt in $(doh_ports); do uci add_list "dhcp.$INSTANCE.server=127.0.0.1#$_pt" || _rv=1; done
 	uci set "dhcp.$INSTANCE.noresolv=1" || _rv=1
@@ -161,15 +176,33 @@ dns_to_proxies() {
 		return 1
 	fi
 	# the exceptions are only worth keeping if plain DNS gets through on this network
+	_good='' _dropped=''
 	for _d in $_added; do
 		if [ "$PORT" = 0 ] || resolves "$PORT" "$_d" 5; then
-			for _ip in $NTP_DNS; do echo "$INSTANCE /$_d/$_ip" >> "$NTP_MARK"; done
+			_good="$_good $_d"
 		else
 			for _ip in $NTP_DNS; do uci del_list "dhcp.$INSTANCE.server=/$_d/$_ip"; done
 			warn "'$_d' does not resolve over plain DNS: exception not kept"
-			uci commit dhcp && restart_dnsmasq
+			_dropped=1
 		fi
 	done
+	if [ -n "$_dropped" ]; then
+		uci commit dhcp && restart_dnsmasq && { [ "$PORT" = 0 ] || resolves "$PORT" openwrt.org 20; } ||
+			{ restore_dhcp; set +f; return 1; }
+	fi
+	for _d in $_good; do
+		for _ip in $NTP_DNS; do echo "$INSTANCE /$_d/$_ip" >> "$NTP_MARK"; done
+	done
+	# the user's own servers that were replaced come back when the switch is turned off
+	if [ "$_active" = 0 ]; then
+		_own=''
+		for _s in $_old; do is_proxy "$_s" || _own="$_own $_s"; done
+		if [ -n "$_own" ]; then
+			{ echo "noresolv=${_nr:--}"; printf '%s\n' $_own; } > "$DOH_REPLACED"
+		else
+			rm -f "$DOH_REPLACED"
+		fi
+	fi
 	set +f
 	rm -f "$DHCP_BAK"
 }
@@ -184,9 +217,18 @@ dns_from_proxies() {
 	done
 	# time server exceptions: only those noted as ours
 	for _s in $(sed -n "s/^$INSTANCE //p" "$NTP_MARK" 2>/dev/null); do uci -q del_list "dhcp.$INSTANCE.server=$_s"; done
-	_plain=0
-	for _s in $(uci -q get "dhcp.$INSTANCE.server"); do case "$_s" in /*) ;; *) _plain=1 ;; esac; done
-	[ "$_plain" = 1 ] || uci -q delete "dhcp.$INSTANCE.noresolv"
+	if [ -f "$DOH_REPLACED" ]; then
+		for _s in $(grep -v '^noresolv=' "$DOH_REPLACED"); do
+			uci -q del_list "dhcp.$INSTANCE.server=$_s"
+			uci add_list "dhcp.$INSTANCE.server=$_s"
+		done
+		_nr=$(sed -n 's/^noresolv=//p' "$DOH_REPLACED")
+		if [ "$_nr" = - ]; then uci -q delete "dhcp.$INSTANCE.noresolv"; else uci set "dhcp.$INSTANCE.noresolv=$_nr"; fi
+	else
+		_plain=0
+		for _s in $(uci -q get "dhcp.$INSTANCE.server"); do case "$_s" in /*) ;; *) _plain=1 ;; esac; done
+		[ "$_plain" = 1 ] || uci -q delete "dhcp.$INSTANCE.noresolv"
+	fi
 	set +f
 	uci commit dhcp && restart_dnsmasq || { restore_dhcp; return 1; }
 	if [ "$PORT" != 0 ] && ! resolves "$PORT" openwrt.org 20; then
@@ -195,12 +237,14 @@ dns_from_proxies() {
 			resolves "$PORT" openwrt.org 20 || { restore_dhcp; return 1; }
 	fi
 	[ ! -f "$NTP_MARK" ] || sed -i "/^$INSTANCE /d" "$NTP_MARK"
-	rm -f "$DHCP_BAK"
+	rm -f "$DHCP_BAK" "$DOH_REPLACED"
 }
 
 doh_lock() {
 	if ! mkdir "$DOH_LOCK" 2>/dev/null; then
 		_pid=$(cat "$DOH_LOCK/pid" 2>/dev/null)
+		# just made by another run, which has not written its pid yet
+		[ -n "$_pid" ] || { sleep 2; _pid=$(cat "$DOH_LOCK/pid" 2>/dev/null); }
 		[ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null && { say "ERROR: the switch is already running"; exit 1; }
 		rm -rf "$DOH_LOCK"; mkdir "$DOH_LOCK" || exit 1
 	fi
@@ -344,27 +388,30 @@ take_new_files() {
 
 setup() { # install|upgrade
 	take_new_files || { warn "can not replace the old program files: not set up"; return 0; }
+	# before the checks: without the register, adblock-lean refuses to run at all
+	mkdir -p "$CFG" || return 1
+	md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh /usr/lib/adblock-lean/abl-manage.sh \
+		/usr/lib/adblock-lean/abl-scheduler.sh /usr/lib/adblock-lean/abl-native.sh > "$CFG/abl-reg.md5" || return 1
+	# a script install moving to the package is an upgrade for its user, though apk calls it an install
+	_mode=$1
+	[ ! -e /usr/sbin/adblock-lean-plus-update ] || _mode=upgrade
 	[ -z "$(uci -q changes dhcp)" ] || { warn "DHCP and DNS settings have unsaved changes: not set up. Then: sh /usr/lib/adblock-lean/abl-pkg.sh $1"; return 0; }
 	use_instance || { warn "only one dnsmasq instance is supported: not set up"; return 0; }
 	[ "$(uci -q get "dhcp.$INSTANCE.dnssec")" != 1 ] || { warn "dnsmasq option dnssec is not supported: not set up"; return 0; }
 	[ "$(ls "$CFG"/blockset-*.conf 2>/dev/null | wc -l)" -le 1 ] || { warn "only one blockset is supported: not set up"; return 0; }
 
-	mkdir -p "$CFG" || return 1
 	cleanup_old
-	md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh /usr/lib/adblock-lean/abl-manage.sh \
-		/usr/lib/adblock-lean/abl-scheduler.sh /usr/lib/adblock-lean/abl-native.sh > "$CFG/abl-reg.md5" || return 1
 	engine_user
 	default_config || { warn "could not write the settings: not set up"; return 0; }
 	DO_DIALOGS=0 "$SVC" create_addnmounts </dev/null >/dev/null 2>&1 || warn "'$SVC create_addnmounts' failed"
 
 	# an upgrade keeps a blocker that was disabled as it is
 	_enabled=0; "$SVC" enabled 2>/dev/null && _enabled=1
-	[ "$1" = install ] || [ "$_enabled" = 1 ] || return 0
+	[ "$_mode" = install ] || [ "$_enabled" = 1 ] || return 0
 
 	# a running filter must run the new binary
 	if filter_applied; then
-		"$ENGINE_INIT" enable >/dev/null 2>&1
-		"$ENGINE_INIT" restart >/dev/null 2>&1
+		engine_up || return 0
 	else
 		filter_on || return 0
 	fi
@@ -379,6 +426,7 @@ remove() {
 	trap 'rm -f "$BUSY_MARK"' EXIT
 	trap '' HUP PIPE
 	_one=0; use_instance && _one=1
+	_pending=$(uci -q changes dhcp)
 
 	if [ -f "$CFG/doh-block" ]; then
 		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off >/dev/null 2>&1
@@ -392,10 +440,15 @@ remove() {
 		uci commit dhcp && restart_dnsmasq
 	fi
 	# the proxies this package added: dnsmasq leaves them, so that they can be removed without losing DNS
-	if [ "$_one" = 1 ] && [ -f "$DOH_MARK" ] && dns_from_proxies; then
-		{ "$DOH_INIT" stop; "$DOH_INIT" disable; } >/dev/null 2>&1
-		rm -f "$DOH_MARK"
-		say "https-dns-proxy is no longer used; remove it with: apk del https-dns-proxy"
+	if [ "$_one" = 1 ] && [ -f "$DOH_MARK" ]; then
+		# someone's half-made changes are not committed along with ours: the proxies keep serving then
+		if [ -n "$_pending" ]; then
+			warn "DHCP and DNS settings have unsaved changes: dnsmasq stays on the DoH proxies, keep https-dns-proxy"
+		elif dns_from_proxies; then
+			{ "$DOH_INIT" stop; "$DOH_INIT" disable; } >/dev/null 2>&1
+			rm -f "$DOH_MARK"
+			say "https-dns-proxy is no longer used; remove it with: apk del https-dns-proxy"
+		fi
 	fi
 
 	rm -rf /tmp/abl-stats /tmp/abl-stats.state "$CFG/stats"
@@ -408,6 +461,9 @@ remove() {
 	sed -i '/^abl-engine:/d' /etc/passwd /etc/group 2>/dev/null
 	# adblock-lean removes its addnmount entries after its last restart of dnsmasq
 	restart_dnsmasq || warn "dnsmasq did not restart"
+	if [ "$_one" = 1 ] && [ "$PORT" != 0 ] && ! resolves "$PORT" openwrt.org 20; then
+		warn "dnsmasq does not resolve names: check Network -> DHCP and DNS"
+	fi
 	say "your lists and settings are kept in $CFG"
 }
 

@@ -953,6 +953,7 @@ mk_upgrade_keep_file()
 			"${ABL_CFG_DIR:?}/luci-subscriptions" \
 			"${ABL_CFG_DIR:?}/doh-added-by-installer" \
 			"${ABL_CFG_DIR:?}/doh-block" \
+			"${ABL_CFG_DIR:?}/doh-replaced.saved" \
 			"/usr/libexec/adblock-lean/abl-engine" \
 			"/etc/init.d/abl-engine" \
 			"/etc/rc.d/S18abl-engine" \

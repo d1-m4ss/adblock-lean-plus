@@ -204,8 +204,8 @@ return view.extend({
 	handleEnc: function(ev) {
 		var self = this, box = ev.target, enable = box.checked;
 		if (!confirm(enable
-			? _('Turn encrypted DNS on? The package https-dns-proxy is installed if needed; the router then asks Cloudflare, AdGuard (unfiltered) and Quad9 over HTTPS. DNS stops for a few seconds.')
-			: _('Turn encrypted DNS off? The router then asks the DNS servers of the internet connection without encryption. DNS stops for a few seconds.'))) {
+			? _('Turn encrypted DNS on? The package https-dns-proxy is installed if needed; the router then asks Cloudflare, AdGuard (unfiltered) and Quad9 over HTTPS. DNS servers you entered yourself are put aside until you turn it off. DNS stops for a few seconds.')
+			: _('Turn encrypted DNS off? The router then asks your own DNS servers, or those of the internet connection, without encryption. DNS stops for a few seconds.'))) {
 			box.checked = !enable;
 			return;
 		}

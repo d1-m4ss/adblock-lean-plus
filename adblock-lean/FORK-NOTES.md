@@ -51,11 +51,11 @@ the pages read them from is gone after a reboot (`note_list_figures`, `save_list
 which removed the blocklist and restarted dnsmasq without it: on the test router two DNS probes in a row got an
 unfiltered answer while it shut down (`tests/test-boot-load.sh`).
 
-## Installer commands in the sysupgrade keep-file
+## Package files in the sysupgrade keep-file
 
-`adblock-lean-plus-update`, `adblock-lean-plus-uninstall` and the installer's two notes (that it added the DoH
-proxies, and which time server exceptions it added) are listed in `/lib/upgrade/keep.d/adblock-lean`, so they survive
-a firmware upgrade.
+The package feed and its key, `/usr/share/adblock-lean/` and the package's notes (that it added the DoH proxies, which
+time server exceptions it added, which DNS servers it put aside) are listed in `/lib/upgrade/keep.d/adblock-lean`, so
+they survive a firmware upgrade.
 
 ## First start with a managed persistent blockset
 
@@ -64,7 +64,7 @@ logged as information, not as an error.
 
 ## Install, update, upstream sync
 
-See the README of the repository: `install.sh` installs and upgrades; `tools/sync-upstream.sh` pulls upstream
+See the README of the repository: installed and updated as `apk` packages; `tools/sync-upstream.sh` pulls upstream
 `next-version` into this subtree. Re-run `tools/ci.sh` and test on a router after every sync; drop a
 change once upstream has an equivalent.
 

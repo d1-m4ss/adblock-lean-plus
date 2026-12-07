@@ -81,7 +81,18 @@ It adds the project's signed package feed to the router (key in `/etc/apk/keys/a
 the list preset follows the router's RAM, blocking starts at boot and the lists are downloaded in the background
 (1–3 minutes). DNS is checked afterwards; if names stop resolving, the change is undone.
 
-Encrypted DNS is off after the install: turn it on under Services → Adblock-lean-plus → Overview.
+Encrypted DNS is off after a new install: turn it on under Services → Adblock-lean-plus → Overview. DNS servers you
+entered yourself are put aside while it is on and come back when you turn it off.
+
+The blocklist on flash (no gap after a reboot) is off too. To turn it on, set `persist_blockset_mode="managed"` and
+`persist_blockset_dir="/etc/adblock-lean/persist"` in `/etc/adblock-lean/blockset-01.conf`, then:
+
+```sh
+mkdir -p /etc/adblock-lean/persist && /etc/init.d/adblock-lean create_addnmounts && /etc/init.d/adblock-lean start
+```
+
+In your own firmware image (Image Builder) the packages are not set up at build time: run
+`sh /usr/lib/adblock-lean/abl-pkg.sh install` after the first boot.
 
 ### Update
 
@@ -113,6 +124,7 @@ settings first.
 Attended Sysupgrade (LuCI, `owut`) builds images from official packages only, so it can not include these two:
 leave them out of the request and run the install command again afterwards. While "start at boot" is on, the upgrade
 keeps the scripts, the filter binary, the settings, the feed and its key, so filtering keeps working in between.
+`apk` does not know about these kept files: to uninstall after a firmware upgrade, run the install command first.
 
 **Router backups get bigger with the blocklist on flash**: about +9 MB for 1.2 million domains.
 
