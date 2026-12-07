@@ -334,7 +334,16 @@ start_later() {
 	( DO_DIALOGS=0 setsid "$SVC" start </dev/null >"$START_LOG" 2>&1 & )
 }
 
+# apk keeps a file under /etc that it did not put there (a script install, files kept over a firmware upgrade) and
+# writes the package's one next to it. These are program files, not settings: the package's ones are the right ones.
+take_new_files() {
+	for _f in "$SVC" "$ENGINE_INIT" "$CFG/99-abl-hotplug.sh"; do
+		[ ! -f "$_f.apk-new" ] || mv -f "$_f.apk-new" "$_f" || return 1
+	done
+}
+
 setup() { # install|upgrade
+	take_new_files || { warn "can not replace the old program files: not set up"; return 0; }
 	[ -z "$(uci -q changes dhcp)" ] || { warn "DHCP and DNS settings have unsaved changes: not set up. Then: sh /usr/lib/adblock-lean/abl-pkg.sh $1"; return 0; }
 	use_instance || { warn "only one dnsmasq instance is supported: not set up"; return 0; }
 	[ "$(uci -q get "dhcp.$INSTANCE.dnssec")" != 1 ] || { warn "dnsmasq option dnssec is not supported: not set up"; return 0; }
