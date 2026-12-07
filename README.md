@@ -21,9 +21,9 @@ built on [adblock-lean](https://github.com/lynxthecat/adblock-lean), dnsmasq and
 | 🖱️ **LuCI pages** | status, lists you can switch off without deleting, which list failed to download and why, router memory, "would this domain be blocked?", backup and import |
 | 📊 **Statistics** (optional) | queries and blocks per hour, top blocked names, busiest devices, upstream answer times, a searchable query log that shows which list blocked a name ([details](#statistics-and-query-log)) |
 | 🚪 **Encrypted DNS bypass** (optional) | one switch stops devices from going around the filter with their own DoH/DoT ([details](#blocking-encrypted-dns-bypass-switch)) |
-| 🔐 **Encrypted upstream** (suggested) | three DoH servers (Cloudflare, AdGuard unfiltered, Quad9); the fastest is used, a failing one is skipped |
+| 🔐 **Encrypted upstream** (one switch) | three DoH servers (Cloudflare, AdGuard unfiltered, Quad9); the fastest is used, a failing one is skipped |
 | ⏱️ **No gap after reboot** | optional: with the blocklist kept on flash the filter starts with it, so filtering works from the first answer |
-| 📦 **One installer** | looks at your router, asks, shows the plan, installs; checks DNS afterwards and rolls back if it stops working |
+| 📦 **Packages** | installed and updated with `apk` from a signed feed; DNS is checked afterwards and rolled back if it stops working |
 | 🔄 **Updates itself** | lists once a day; the old list keeps filtering until the new one is ready |
 
 Everything optional is off by default; without statistics no query is logged. What you give up compared with AdGuard Home: per-client rules.
@@ -58,17 +58,17 @@ statistics replaced; the catalog in the LuCI default theme).
 ## ✅ Requirements
 
 - An **aarch64 (ARM64)** router; other architectures are refused.
-- OpenWrt 23.05 or newer with dnsmasq 2.86+ (one dnsmasq instance, DNSSEC off), `apk` or `opkg`.
-- About 6 MB free on `/overlay`; with `--persist` 15 MB more. The list preset follows the router's RAM: medium (up to
+- OpenWrt 25.12 or newer (`apk`), one dnsmasq instance, DNSSEC off.
+- About 6 MB free on `/overlay`; with the blocklist kept on flash 15 MB more. The list preset follows the router's RAM: medium (up to
   512 MB), large (512 MB), huge (1 GB: HaGeZi Pro + TIF full).
 - LuCI for the web pages (optional).
 
-> ⚠️ Used daily on a GL.iNet GL-MT6000 (Flint 2) with OpenWrt 25.12. Other hardware, OpenWrt 23.05 and a firmware upgrade
+> ⚠️ Used daily on a GL.iNet GL-MT6000 (Flint 2) with OpenWrt 25.12. Other hardware, a firmware upgrade
 > on a real router have not been tried: save a router backup first. Reports are welcome.
 
 ## 🚀 Install, update, uninstall
 
-All three are one command **on the router** (`ssh root@192.168.1.1`). Nothing else is needed: no `git`, no unpacking.
+All commands run **on the router** (`ssh root@192.168.1.1`).
 
 ### Install
 
@@ -76,114 +76,48 @@ All three are one command **on the router** (`ssh root@192.168.1.1`). Nothing el
 wget -qO /tmp/get.sh https://raw.githubusercontent.com/d1-m4ss/adblock-lean-plus/main/get.sh && sh /tmp/get.sh
 ```
 
-It downloads the latest version and starts the installer, which looks at the router, asks about each part (Enter takes
-the suggested answer) and shows the plan. **Nothing changes before you confirm it.** If it finds another DNS resolver
-(AdGuard Home, stubby, unbound, …) or `https-dns-proxy` already installed, it suggests leaving your DNS setup alone.
+It adds the project's signed package feed to the router (key in `/etc/apk/keys/adblock-lean-plus.pem`, address in
+`/etc/apk/repositories.d/customfeeds.list`) and installs `adblock-lean-plus` and the LuCI pages. Nothing is asked:
+the list preset follows the router's RAM, blocking starts at boot and the lists are downloaded in the background
+(1–3 minutes). DNS is checked afterwards; if names stop resolving, the change is undone.
 
-<details>
-<summary><b>All installer options</b></summary>
-
-Options answer the questions in advance, e.g. `sh /tmp/get.sh --gui --persist`. Without a terminal (and without `-y`) only what the options ask for is
-done.
-
-| Option | What it does |
-|---|---|
-| *(none)* | in a terminal: ask. The blocker and its DNS filter are always installed |
-| `--gui` / `--no-gui` | LuCI pages: Services → Adblock-lean-plus |
-| `--doh` / `--no-doh` | three DoH proxies (config written first, so the package leaves dnsmasq and the firewall alone), or none: the filter then asks the DNS servers the router uses now |
-| `--doh-gui` | also `luci-app-https-dns-proxy` to edit the DoH upstreams in LuCI |
-| `--use-doh` / `--keep-dns` | point dnsmasq at the DoH proxies (the default with `--doh`) / keep its DNS servers |
-| `--utils` / `--no-utils` | gawk, GNU sed, coreutils-sort: list processing is faster with them |
-| `--preset NAME` | medium, large or huge (default: chosen from RAM) |
-| `--lists adguard` | add AdGuard DNS filter and AdGuard Popup Hosts to the preset's HaGeZi lists |
-| `--persist` | keep the blockset on flash: filtering right after boot and after a firmware upgrade, but ~10 MB rewritten on every update (good for eMMC/SSD/USB), and router backups grow by as much (see "After an OpenWrt firmware upgrade" under [Uninstall](#uninstall)) |
-| `--instance NAME` | dnsmasq instance to filter (needed only when there are several) |
-| `--start`, `--enable` | download the lists now; start at boot (`--no-start`, `--no-enable`) |
-| `--upgrade` | replace the scripts of an existing installation, keep configs |
-| `-y`, `--yes` | ask nothing, take the suggested answers |
-| `--native-file PATH` | use this filter binary instead of the release one |
-| `--dry-run` | check the router and show the plan; change nothing |
-
-</details>
-
-<details>
-<summary><b>The router can not download from GitHub, or you prefer to install from your computer</b></summary>
-
-Download [the archive](https://codeload.github.com/d1-m4ss/adblock-lean-plus/tar.gz/refs/heads/main) on your computer,
-unpack it and run in its directory (macOS or Linux; it copies the files over SSH, extra SSH options go in `SSH_OPTS`):
-
-```sh
-./install.sh root@192.168.1.1
-```
-
-</details>
+Encrypted DNS is off after the install: turn it on under Services → Adblock-lean-plus → Overview.
 
 ### Update
 
 ```sh
-adblock-lean-plus-update
+apk update && apk upgrade adblock-lean-plus luci-app-adblock-lean-plus
 ```
 
-Lists, names, local allow/block entries, schedule and DNS settings are kept. Answer yes to starting now (1–3 minutes;
-DNS pauses for a few seconds), then log out of LuCI and back in (old page still there: reload without the browser
-cache, Ctrl+F5 or Cmd+Shift+R).
-
-"not found"? An older version is installed: run the [Install](#install) command once, it offers to upgrade.
+Settings, lists and "start at boot" are kept. Installed before the packages? Run the old `adblock-lean-plus-update`
+once (or the install command): it moves the router to the packages and keeps your settings.
 
 Blocklists need no command: they update by themselves once a day between 05:00 and 06:00.
 
 ### Uninstall
 
 ```sh
-adblock-lean-plus-uninstall
+apk del luci-app-adblock-lean-plus adblock-lean-plus
 ```
 
-It asks whether to keep your settings and whether to remove the DoH proxies (suggested if the installer added them),
-shows the plan and waits for your confirmation. Before the proxies go, dnsmasq gets the DNS servers of your internet
-connection back (or `1.1.1.1` if there are none); if DNS would stop working, nothing is removed. Of the plain-DNS
-exceptions for time servers it removes only those the installer added and noted; yours stay (so do those added by an
-earlier version, which kept no note: the uninstaller lists them). If you keep the proxies but not the settings and
-the installer has noted exceptions that stay, that note is the one file left in `/etc/adblock-lean`.
-
-| Option | What it does |
-|---|---|
-| `-y`, `--yes` | ask nothing: remove the blocker, its settings, the web pages and the DoH proxies the installer added |
-| `--keep-settings` | keep `/etc/adblock-lean` for a later install |
-| `--keep-doh` / `--remove-doh` | keep the DoH proxies and DNS settings / remove them even if the installer did not add them |
-| `--dry-run` | show the plan; change nothing |
-
-The speed-up tools (gawk, sed, coreutils-sort) are ordinary OpenWrt packages and stay installed.
+dnsmasq gets its DNS servers back before the blocker goes. Your lists and settings stay in `/etc/adblock-lean`
+(delete the directory to remove them). If Encrypted DNS installed `https-dns-proxy`, it is switched off but stays
+installed: `apk del https-dns-proxy`.
 
 <details>
 <summary><b>After an OpenWrt firmware upgrade</b></summary>
 
-Not tested on a real firmware upgrade yet: what follows is how it is built to behave. Save a router backup and a
-[backup](#backup-and-import) of the plugin settings first.
+Not tested on a real firmware upgrade yet. Save a router backup and a [backup](#backup-and-import) of the plugin
+settings first.
 
-Upgrade OpenWrt with Attended Sysupgrade (LuCI: System → Attended Sysupgrade, or `owut`), which builds an image that
-includes your installed packages (the DoH proxies among them). While "start at boot" is on, the upgrade keeps the
-scripts, settings, these commands, the web pages and the list status, and a blocklist kept on flash. Filtering then
-works from the first boot. Without the blocklist on flash it starts once the lists are downloaded, about two minutes
-after boot. With "start at boot" off nothing is kept: save a [backup](#backup-and-import) first and install again
-afterwards.
+Attended Sysupgrade (LuCI, `owut`) builds images from official packages only, so it can not include these two:
+leave them out of the request and run the install command again afterwards. While "start at boot" is on, the upgrade
+keeps the scripts, the filter binary, the settings, the feed and its key, so filtering keeps working in between.
 
-The web pages and the blocklist are kept only by versions from 2026-11-27 on, once they have started once. With an
-older version, run `adblock-lean-plus-update` after the upgrade to get the pages back.
+**Router backups get bigger with the blocklist on flash**: about +9 MB for 1.2 million domains.
 
-**Router backups get bigger with the blocklist on flash.** The files a firmware upgrade keeps are also what a router
-backup (System → Backup, `sysupgrade -b`) contains, so every such backup includes the saved blocklist: about +9 MB
-for 1.2 million domains. Without it backups stay small, and the lists are downloaded again after an upgrade.
-
-A plain `sysupgrade` that keeps the settings drops added packages such as `https-dns-proxy` while dnsmasq still
-forwards to it. While "start at boot" is on and the installer added the proxies, the next boot takes their addresses
-out of dnsmasq, which then uses the internet connection's DNS servers (**not encrypted**); to get DoH back, run
-`adblock-lean-plus-update`. In any other setup DNS stops working: give dnsmasq the internet
-connection's DNS back, then update:
-
-```sh
-for p in 5053 5054 5055; do uci -q del_list dhcp.@dnsmasq[0].server="127.0.0.1#$p"; done
-uci -q delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq restart
-```
+If the upgrade dropped `https-dns-proxy` and Encrypted DNS had installed it, the next boot takes its addresses out of
+dnsmasq, which then uses the internet connection's DNS servers (**not encrypted**); turn the switch on again.
 
 </details>
 
@@ -204,7 +138,7 @@ Save the AGH config first (`/etc/adguardhome/adguardhome.yaml`, older packages: 
 
 | In AGH | In adblock-lean-plus |
 |---|---|
-| Blocklists (Filters → DNS blocklists) | the same URLs: LuCI → Adblock-lean-plus → Subscriptions → "AdGuard catalog…" or "Add URL" (format is detected), or `install.sh --lists adguard` for AdGuard DNS filter + Popup Hosts |
+| Blocklists (Filters → DNS blocklists) | the same URLs: LuCI → Adblock-lean-plus → Subscriptions → "AdGuard catalog…" or "Add URL" (format is detected) |
 | Allowlists, custom `@@` rules | local allowlist (Subscriptions page) |
 | Disallowed domains, custom block rules | local blocklist (Subscriptions page) |
 | DNS rewrites | `uci add_list dhcp.@dnsmasq[0].address='/name/ip'` |
@@ -236,7 +170,7 @@ Open a few sites from a client. If something fails: `/etc/init.d/adguardhome sta
 
 ```sh
 /etc/init.d/adguardhome disable
-apk del adguardhome                     # opkg: opkg remove adguardhome
+apk del adguardhome
 rm -rf /etc/adguardhome /var/lib/adguardhome   # config and work dir (query log), after your backup
 ```
 
@@ -248,13 +182,12 @@ On the router:
 wget -qO /tmp/get.sh https://raw.githubusercontent.com/d1-m4ss/adblock-lean-plus/main/get.sh && sh /tmp/get.sh
 ```
 
-Answer yes to the DoH proxies and to pointing dnsmasq at them, add your lists from step 1 on the
+Turn on Encrypted DNS on the Overview page, add your lists from step 1 on the
 Subscriptions page, then check from a client: `nslookup doubleclick.net` → no address (NXDOMAIN, with lists that
 block it), normal sites resolve.
 
-**No-gap variant:** install while AGH still answers (the lists load into dnsmasq on its other port): answer yes to
-starting now, and no to pointing dnsmasq at the DoH proxies if AGH forwards to dnsmasq. Then do steps 2–3 and, if you
-skipped it, run `adblock-lean-plus-update`; filtering starts the moment dnsmasq takes port 53.
+**No-gap variant:** install while AGH still answers (the lists load behind dnsmasq on its other port), then do
+steps 2–3; filtering starts the moment dnsmasq takes port 53.
 
 </details>
 
@@ -262,7 +195,7 @@ skipped it, run `adblock-lean-plus-update`; filtering starts the moment dnsmasq 
 
 ### What happens to your DNS settings
 
-If you let the installer point dnsmasq at the DoH proxies, it
+When you turn Encrypted DNS on, the package
 
 1. checks that the proxies answer,
 2. replaces dnsmasq's general upstream servers with them (per-domain entries such as `/lan.example/10.0.0.2` are kept),
@@ -273,7 +206,7 @@ If you let the installer point dnsmasq at the DoH proxies, it
 Step 3 matters after a long power cut: a router has no battery clock, encrypted DNS needs a correct time (TLS
 certificates), and setting the time needs DNS. The time server names are the only queries that leave unencrypted.
 
-The installer does not change dnsmasq's port and does not touch the firewall.
+Neither the package nor the switch changes dnsmasq's port or the firewall.
 
 ### DoH upstreams
 
@@ -286,7 +219,7 @@ deliberately no plain-DNS fallback (dnsmasq has no "fallback only" mode, so a pl
 traffic). Each proxy resolves its DoH host through
 its `bootstrap_dns` addresses only.
 
-To change them: LuCI → Services → HTTPS DNS Proxy (`--doh-gui`), or edit `/etc/config/https-dns-proxy` and
+To change them: `apk add luci-app-https-dns-proxy` for a LuCI page, or edit `/etc/config/https-dns-proxy` and
 `/etc/init.d/https-dns-proxy restart`. Keep `dnsmasq_config_update '-'` unless you want the package to rewrite dnsmasq.
 
 **If all three stop answering at once** (a network that blocks DoH, an outage of HTTPS to them): names already in
@@ -306,11 +239,7 @@ for p in 5053 5054 5055; do uci -q del_list dhcp.@dnsmasq[0].server="127.0.0.1#$
 uci -q delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq restart
 ```
 
-Back to DoH afterwards:
-
-```sh
-adblock-lean-plus-update
-```
+Back to DoH afterwards: turn Encrypted DNS on again.
 
 </details>
 
@@ -368,7 +297,7 @@ the [encrypted DNS bypass switch](#blocking-encrypted-dns-bypass-switch) and the
 (off / counters / query log; not the data); "Import…" restores them, for example on a new router. The router checks the whole file
 before anything is written; then choose "Update lists now". A backup made before December 2026 has no switch and no statistics
 setting: importing it leaves both as they are. Not in the file: DNS/DoH settings, the [DNS filter](#-the-dns-filter)
-(the installer sets it up), the size limits of the preset and other options of the adblock-lean
+(set up by the package), the size limits of the preset and other options of the adblock-lean
 config files (such as allowlist-only mode), and the statistics page's "show the answer times of the upstream servers" (kept in
 the browser). A hand-written update schedule (not "daily at …") is saved but not restored. Importing "start at boot: no" also stops blocking.
 
@@ -397,7 +326,7 @@ domain check takes a plain domain name.
 
 [![The switch on the Overview page](docs/screenshots/doh-switch.png)](docs/screenshots/doh-switch.png)
 
-Optional and **off by default**: neither the installer nor an update turns it on. Use it if devices in your network
+Optional and **off by default**: neither the install nor an update turns it on. Use it if devices in your network
 go around the filter with their own encrypted DNS, e.g. browsers with "secure DNS" (in their default mode they then
 fall back to the router). Switch it in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on
 the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
@@ -486,8 +415,7 @@ browsers fall back to the router.
 dnsmasq stays as the router's DNS and DHCP server but holds no block list: its queries go to a small Rust filter,
 `abl-engine` (`127.0.0.1:5359`), which sends the allowed ones to the DoH proxies, or without them to the DNS servers the router used before (through a
 small second dnsmasq process on `127.0.0.1:5300`). The filter keeps the list as 8 bytes
-per name, has its own cache and collects the statistics. Install and update set it up by themselves (binary from this
-project's release, SHA256 checked; `curl` is installed for the download).
+per name, has its own cache and collects the statistics. The package contains its binary and sets it up by itself.
 
 <details>
 <summary><b>Details</b></summary>
@@ -513,12 +441,14 @@ project's release, SHA256 checked; `curl` is installed for the download).
 - Upstream changes (in a git checkout): `tools/sync-upstream.sh` pulls adblock-lean (`next-version`) and the LuCI app
   (`main`) into their subtrees; resolve conflicts, run the tests, test on a router.
 - Tests: `sh tools/ci.sh` (on the router or with BusyBox) runs the syntax checks and every `adblock-lean/tests/test-*.sh`;
-  GitHub Actions runs it in OpenWrt 25.12 and 24.10 containers.
+  GitHub Actions runs it in OpenWrt 25.12 containers.
 - `docs/how-it-works.gif` is made from `docs/how-it-works.svg` (CSS animation, 16 s): one screenshot every 0.1 s in a
   browser, joined with ImageMagick (`magick -delay 10 -loop 0 f-*.png -layers Optimize how-it-works.gif`).
 - Versions are release dates, `YYYY.MM.DD` (a second release on one day: `.2`), shown on the Overview page and by
   `service adblock-lean version`. `sh tools/release.sh` sets today's date, commits and tags `v<version>`; publish with
   `git push origin main v<version>`.
+- Packages: `tools/build-feed.sh` (`apk mkpkg`, no SDK). A tag `v*` builds, signs (secret `APK_SIGN_KEY`) and publishes
+  the feed to GitHub Pages. Package scripts: `adblock-lean/usr/lib/adblock-lean/abl-pkg.sh`.
 - The DNS filter: `native/abl-engine` (Rust), built by `.github/workflows/native.yml` (`tools/native-build.sh`); a release carries
   `abl-engine-aarch64-musl` and `SHA256SUMS`. The binary API (`abl-engine --api`) must match what the scripts need.
 - adblock-lean's own `update` command is disabled in this fork: it would replace the fork with the upstream version.
