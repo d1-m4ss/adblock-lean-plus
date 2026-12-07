@@ -94,6 +94,7 @@ apply)
 		printf '127.0.0.1:%s\n' "${FWD_PORT}" > "${UPS}.tmp"
 		P set abldhcp.@dnsmasq[0].noresolv=1 || die "can not set noresolv"
 	fi
+	chmod 644 "${UPS}.tmp"	# read by the filter, which is not root (the web page has umask 077)
 	mv -f "${UPS}.tmp" "${UPS}" || die "can not write ${UPS}"
 	# dnsmasq keeps no cache of its own: the filter has one, and an answer cached before a list update must not outlive it
 	cs="$(P -q get abldhcp.@dnsmasq[0].cachesize)"

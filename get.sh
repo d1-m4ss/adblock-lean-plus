@@ -35,8 +35,9 @@ main() {
 	grep -qxF "$line" "$list" 2>/dev/null || echo "$line" >> "$list" || return 1
 
 	pkgs=adblock-lean-plus
-	[ ! -d /www/luci-static ] || pkgs=luci-app-adblock-lean-plus
-	apk update && apk add -u adblock-lean-plus $pkgs || return 1
+	[ ! -d /www/luci-static ] || pkgs="$pkgs luci-app-adblock-lean-plus"
+	# not 'apk add -u': that also upgrades the system packages these depend on
+	apk update && apk add $pkgs && apk upgrade $pkgs || return 1
 	case "$0" in /tmp/get.sh) rm -f "$0" ;; esac
 	return 0
 }

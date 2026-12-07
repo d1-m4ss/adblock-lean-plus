@@ -8,6 +8,8 @@
 #   doh-status prints installed=0|1 and state=on|off
 # SPDX-License-Identifier: GPL-2.0-only
 set -u
+# the web page runs this with rpcd's umask 077, but the filter runs as its own user and must read what is written here
+umask 022
 CFG=/etc/adblock-lean
 SVC=/etc/init.d/adblock-lean
 ENGINE_INIT=/etc/init.d/abl-engine
@@ -40,7 +42,7 @@ use_instance() {
 resolves() { # port [name] [tries]
 	_n=0
 	while [ "$_n" -lt "${3:-10}" ]; do
-		nslookup -type=a -port="$1" "${2:-openwrt.org}" 127.0.0.1 >/dev/null 2>&1 && return 0
+		nslookup -type=a -timeout=2 -retry=1 -port="$1" "${2:-openwrt.org}" 127.0.0.1 >/dev/null 2>&1 && return 0
 		sleep 1; _n=$((_n + 1))
 	done
 	return 1
@@ -71,7 +73,12 @@ filter_on() {
 filter_off() {
 	[ -f "$CFG/uci-servers.saved" ] || return 0
 	sh "$UCI_SH" revert 2>&1 | grep -qE 'reverted|not applied' || return 1
-	restart_dnsmasq
+	restart_dnsmasq || return 1
+	# stopped, so that filter_on waits for a new process and not for this one
+	"$ENGINE_INIT" stop >/dev/null 2>&1
+	_n=0
+	while [ "$_n" -lt 20 ] && "$BIN" ctl /var/run/abl-engine/ctl.sock status >/dev/null 2>&1; do sleep 1; _n=$((_n + 1)); done
+	return 0
 }
 
 # --- DoH ---------------------------------------------------------------------------------------------------------
