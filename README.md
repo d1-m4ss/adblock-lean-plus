@@ -492,9 +492,11 @@ project's release, SHA256 checked; `curl` is installed for the download).
 <details>
 <summary><b>Details</b></summary>
 
-- dnsmasq's `cachesize` is set to 0 (the filter has the cache) and dnsmasq adds the client subnet (`add-subnet=32,64`) so
-  that the filter can tell the devices apart: domain-specific servers such as `/pool.ntp.org/1.1.1.1` get the IPv4 address
-  of the asking device (a private one) and, for IPv6 devices, only its /64 prefix.
+- dnsmasq's `cachesize` is set to 0 (the filter has the cache) and dnsmasq adds the client address (`add-subnet=32,128`) so
+  that the filter can tell the devices apart: domain-specific servers such as `/pool.ntp.org/1.1.1.1` get the address of
+  the asking device too, for an IPv6 device possibly its public one.
+- **Device names** come from the DHCP leases and, for IPv6, from the router's neighbour table (by MAC); the addresses of
+  one device are counted together.
 - **Which list blocked a name:** the build writes a companion file `<index>.src` (one byte per name); the query log shows
   the list under the name, the first one if several have it.
 - **Stop / Pause** make the filter forward everything; **Start / Resume** bring blocking back.

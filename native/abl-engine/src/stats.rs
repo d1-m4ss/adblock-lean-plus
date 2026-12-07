@@ -10,7 +10,7 @@ const RING_BYTES: usize = 2 * 1024 * 1024; // ... and at most this many bytes of
 const REC_COST: usize = std::mem::size_of::<Rec>() + 16;
 const NAMES_NOW: usize = 5_000; // distinct names per hour while it is the current hour
 const KEEP_B: usize = 50; // a closed hour keeps its busiest names and clients, like abl-stats
-const KEEP_C: usize = 10;
+const KEEP_C: usize = 128; // addresses, not devices: an IPv6 device has several
 const HOURS: usize = 24;
 pub const PAGE_ROWS: usize = 50;
 
@@ -278,8 +278,19 @@ impl Stats {
         for (n, name) in top(a, 10) {
             out += &format!("top_allowed {} {}\n", n, name);
         }
-        for (n, addr) in top(c, 5) {
-            out += &format!("top_client {} {} {}\n", n, addr, host(&addr).map(|h| esc(h.as_bytes())).unwrap_or_else(|| "-".into()));
+        // one line per device: the addresses of a name together, shown with its IPv4 one, else the busiest
+        let mut dev: HashMap<String, (u64, (bool, u64, &str), Option<String>)> = HashMap::new();
+        for (addr, n) in c {
+            let name = host(addr);
+            let this = (!addr.contains(':'), n, addr);
+            let d = dev.entry(name.clone().unwrap_or_else(|| addr.to_string())).or_insert((0, this, name));
+            d.0 += n;
+            d.1 = d.1.max(this);
+        }
+        let mut dev: Vec<_> = dev.into_values().collect();
+        dev.sort_by(|a, b| b.0.cmp(&a.0).then(a.1 .2.cmp(b.1 .2)));
+        for (n, (_, _, addr), name) in dev.into_iter().take(5) {
+            out += &format!("top_client {} {} {}\n", n, addr, name.map(|h| esc(h.as_bytes())).unwrap_or_else(|| "-".into()));
         }
         let mut last = 0;
         for (name, u) in &s.ups {
@@ -323,6 +334,8 @@ impl Stats {
             return Err("search: letters, digits and . _ : - only".into());
         }
         let q = search.to_lowercase();
+        // "device:<name>": that device only, not every name or address the text is part of
+        let device = q.strip_prefix("device:");
         let Ok(s) = self.0.lock() else { return Ok("more 0\n".into()) };
         let (from, to) = (page * PAGE_ROWS, page * PAGE_ROWS + PAGE_ROWS);
         let mut got = 0usize;
@@ -343,7 +356,11 @@ impl Stats {
             }
             let addr = r.client.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
             let hn = host(&addr).map(|h| esc(h.as_bytes()));
-            if !q.is_empty() && !(r.name.to_lowercase().contains(&q) || addr.contains(&q) || hn.as_deref().map_or(false, |h| h.to_lowercase().contains(&q))) {
+            let hit = match device {
+                Some(d) => hn.as_deref().map_or(false, |h| h.to_lowercase() == d),
+                None => q.is_empty() || r.name.to_lowercase().contains(&q) || addr.contains(&q) || hn.as_deref().map_or(false, |h| h.to_lowercase().contains(&q)),
+            };
+            if !hit {
                 continue;
             }
             if got >= to {
@@ -506,6 +523,35 @@ mod tests {
         assert!(s.hours.iter().rev().skip(1).all(|h| h.top_b.len() <= KEEP_B), "closed hours keep their top names only");
         assert!(s.hours.back().unwrap().top_b.len() <= NAMES_NOW);
     }
+    #[test]
+    fn the_addresses_of_a_device_are_one_line() {
+        let t = 1_796_400_000;
+        let st = Stats::new(false, &[]);
+        let ask = |a: &str, n: usize| (0..n).for_each(|_| st.record(t, a.parse().ok(), 1, b"x.example", Res::Blocked));
+        ask("fd66::1", 5);
+        ask("fd66::2", 3);
+        ask("10.0.0.9", 1);
+        ask("10.0.0.4", 6);
+        ask("fe80::7", 2);
+        let host = |a: &str| match a {
+            "fd66::1" | "fd66::2" | "10.0.0.9" => Some("mac".to_string()),
+            "10.0.0.4" => Some("box".to_string()),
+            _ => None,
+        };
+        let s = st.summary(t + 20, &host);
+        let c: Vec<&str> = s.lines().filter(|l| l.starts_with("top_client")).collect();
+        assert_eq!(c, ["top_client 9 10.0.0.9 mac", "top_client 6 10.0.0.4 box", "top_client 2 fe80::7 -"]);
+        // the log of one device: not the names or addresses that merely contain its name
+        let one = |a: &str| match a { "10.0.0.4" => Some("x".to_string()), "10.0.0.9" => Some("xx".to_string()), _ => None };
+        let st = Stats::new(true, &[]);
+        st.record(t, "10.0.0.4".parse().ok(), 1, b"a.example", Res::Blocked);
+        st.record(t, "10.0.0.9".parse().ok(), 1, b"b.example", Res::Blocked);
+        let p = st.page("all", 0, "device:x", &one).unwrap();
+        assert!(p.contains("a.example") && !p.contains("b.example"), "{}", p);
+        // closed hours keep more addresses than the page shows devices
+        assert!(KEEP_C >= 64);
+    }
+
     #[test]
     fn the_own_check_is_not_counted() {
         let t = 1_796_400_000;

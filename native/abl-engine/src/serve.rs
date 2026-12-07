@@ -166,6 +166,7 @@ pub struct State {
     seen: Mutex<Option<(SystemTime, u64)>>, // (mtime, size) of the index file that was last looked at
     pending: Mutex<HashMap<u16, Pending>>,
     next_id: AtomicU16,
+    seen_names: Mutex<crate::names::Memory>, // what the neighbour table showed, for the device names
     up_sock: UdpSocket, // one socket for all UDP upstream traffic; replies are matched by our own id
 }
 
@@ -333,6 +334,7 @@ impl State {
             stats,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU16::new(std::process::id() as u16),
+            seen_names: Mutex::new(Default::default()),
             up_sock: UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?, // upstreams are loopback only
         }))
     }
@@ -850,26 +852,23 @@ fn start_upstream_threads(st: &Arc<State>) -> Result<(), String> {
     }
     {
         let st = st.clone();
-        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(5));
-            st.probe();
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            for tick in 0u64.. {
+                std::thread::sleep(Duration::from_secs(5));
+                st.probe();
+                if tick % 12 == 0 && st.stats.is_some() {
+                    device_names(&st);
+                }
+            }
         }).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 
-fn leases(path: &str) -> HashMap<String, String> {
-    let mut m = HashMap::new();
-    if let Ok(t) = std::fs::read_to_string(path) {
-        for l in t.lines() {
-            let f: Vec<&str> = l.split(' ').collect();
-            if f.len() >= 4 && f[3] != "*" {
-                m.insert(f[2].to_string(), f[3].to_string());
-            }
-        }
-    }
-    m
+fn device_names(st: &State) -> HashMap<String, String> {
+    let mut seen = st.seen_names.lock().unwrap_or_else(|e| e.into_inner());
+    crate::names::current(&st.cfg.leases, &mut seen)
 }
 
 /// one line in, the text of `abl-stats.sh summary|page` out
@@ -897,7 +896,8 @@ fn control_reply(st: &State, line: &str) -> String {
         _ => {}
     }
     let Some(stats) = &st.stats else { return "ERROR: statistics are off\n".into() };
-    let hosts = leases(&st.cfg.leases);
+    // asked for names only: reading them starts `ip`
+    let hosts = if matches!(w0.first(), Some(&"summary") | Some(&"page")) { device_names(st) } else { HashMap::new() };
     let host = |a: &str| hosts.get(a).cloned();
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.as_slice() {

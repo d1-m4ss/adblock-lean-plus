@@ -3,6 +3,7 @@ mod dns;
 mod serve;
 mod stats;
 mod index;
+mod names;
 mod part;
 
 use std::io::{Read, Write};

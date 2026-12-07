@@ -324,7 +324,9 @@ return view.extend({
 			E('div', {}, [
 				E('h4', {}, _('Busiest devices')),
 				mini([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {
-					return [ t[1] ? E('span', { 'title': t[0] }, [ self.pick(st, t[1], t[0]) ]) : self.pick(st, t[0], t[0]), fmtInt(t[2]) ];
+					// by name, so that the log shows every address of the device (a search takes no other characters)
+					var find = /^[A-Za-z0-9._:-]+$/.test(t[1] || '') ? 'device:' + t[1] : t[0];
+					return [ t[1] ? E('span', { 'title': t[0] }, [ self.pick(st, t[1], find) ]) : self.pick(st, t[0], t[0]), fmtInt(t[2]) ];
 				}), _('None yet'))
 			])
 		]);

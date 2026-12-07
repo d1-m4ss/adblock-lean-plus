@@ -126,10 +126,10 @@ native_gen_blockset()
 		fi
 		# the filter caches and answers for the clients: dnsmasq caches nothing and tells the filter who asks (EDNS client
 		# subnet, which the filter takes for its statistics and never forwards; dnsmasq adds it to every server it asks, also the
-		# domain-specific ones such as /pool.ntp.org/: they get the LAN address /32, an IPv6 client its /64)
+		# domain-specific ones such as /pool.ntp.org/: they get the address of the asking device)
 		# only where dnsmasq's own config does not set them: a second cache-size / add-subnet stops dnsmasq from starting
 		native_conf_has cache-size || printf '%s\n' "cache-size=0"
-		native_conf_has add-subnet || printf '%s\n' "add-subnet=32,64"
+		native_conf_has add-subnet || printf '%s\n' "add-subnet=32,128"
 		# answered by dnsmasq itself: proves that the file was loaded; the filter is checked by native_health
 		printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
 	} | ${final_compr_or_cat_stdout} > "${out_f}"
