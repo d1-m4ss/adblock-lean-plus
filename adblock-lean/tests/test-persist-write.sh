@@ -84,16 +84,6 @@ rm -f "${R}/abl-blockset-01.gz"
 place_blockset_file "${ABL_TMP_DIR}/processed-01.gz" 01
 check "install path in RAM: moved there" "${?} $(cat "${R}/abl-blockset-01.gz" 2>/dev/null)" "0 new"
 
-### update_boot_cs: the conf-script for the early boot script stays while the blockset is in RAM for a full flash
-
-printf '#conf_dirs: /x\n#file: %s\n#md5: abc\nconf-script\n' "${P}/abl-blockset-01.gz" > "${ABL_CFG_DIR}/boot-cs.01"
-KEPT_FLASH_IDS=01
-update_boot_cs 01 "${R}/abl-blockset-01.gz" def 0 /x
-check "flash full: boot-cs kept" "$([ -f "${ABL_CFG_DIR}/boot-cs.01" ] && echo kept)" "kept"
-KEPT_FLASH_IDS=
-update_boot_cs 01 "${R}/abl-blockset-01.gz" def 0 /x
-check "blockset in RAM otherwise: boot-cs removed" "$([ -f "${ABL_CFG_DIR}/boot-cs.01" ] && echo kept)" ""
-
 ### the update: the old persistent file is copied to RAM as the backup and stays on flash; with a failed generation it
 ### is installed again as it is; on a retry it is still kept
 
@@ -156,24 +146,6 @@ check "copy to RAM fails: the flash file stays and is used if generation fails" 
 	"${rv} ${path} ${cnt} [$(on_flash)]" \
 	"0 ${P}/abl-blockset-01.gz 5 [abl-blockset-01.gz persist_blockset-metadata-01 ]"
 
-# inst_failed removes the boot-cs, except while an untouched previous file on flash is kept for the boot
-stop_blocksets() { :; }
-boot_cs_after() {
-	: > "${ABL_CFG_DIR}/boot-cs.01"
-	inst_fail_reported_ids=
-	inst_failed 01 >/dev/null 2>&1
-	[ -f "${ABL_CFG_DIR}/boot-cs.01" ] && echo kept || echo removed
-}
-KEPT_FLASH_IDS=01
-check "failed install, previous file kept on flash: boot-cs kept" "$(boot_cs_after)" "kept"
-KEPT_FLASH_IDS=
-check "failed install otherwise: boot-cs removed" "$(boot_cs_after)" "removed"
-running_persistent old
-make_blockset_backup 01
-use_kept_flash_file 01
-check "the kept flash file installed again fails: boot-cs removed" "$(boot_cs_after)" "removed"
-unset -f stop_blocksets
-
 # a blockset in RAM (not persistent): moved to RAM as before, nothing kept
 running_persistent old
 set +f; rm -f "${P:?}"/*; set -f
@@ -203,18 +175,6 @@ set_params 01 cur_md5=4567def
 commit
 unset -f cp
 check "metadata can not be copied to flash: removed, no leftovers" "[$(on_flash)]" "[abl-blockset-01.gz ]"
-
-### update_boot_cs writes by a rename, under a name the early boot script does not match
-
-mkdir -p "${T}/cd"
-printf 'cs\n' > "${T}/cd/${CS_BASE_FNAME}.01"
-rm -f "${ABL_CFG_DIR}/boot-cs.01"
-mv() { echo "${2##*/} ${3##*/}" >> "${T}/mv.log"; command mv "${@}"; }
-rm -f "${T}/mv.log"
-update_boot_cs 01 "${P}/abl-blockset-01.gz" abc 0 "${T}/cd"
-unset -f mv
-check "boot-cs renamed into place" "$(cat "${T}/mv.log") $(sed -n 3p "${ABL_CFG_DIR}/boot-cs.01")" \
-	".boot-cs.01.new boot-cs.01 #md5: abc"
 
 if [ "${fails}" = 0 ]
 then echo "PASS ${n}/${n}"

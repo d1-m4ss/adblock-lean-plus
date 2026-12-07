@@ -21,7 +21,7 @@ Base: upstream `lynxthecat/adblock-lean`, branch `next-version`, commit `1c1346e
 | Managed persistent blockset: the previous file stays on flash during an update (its backup is a copy), the new one is written as `.new` and renamed over it; with no room for both it is used from RAM and the previous file stays for the next boot. The persistent metadata file and `boot-cs.<id>` are replaced by a rename too (a hard reset left an empty metadata file, and the persistent blockset was then removed) | — | `abl-process.sh`, `abl-manage.sh`, `adblock-lean`, `tests/test-persist-write.sh` |
 | At boot, a blockset which dnsmasq already loaded through the early boot script is checked without stopping and restarting dnsmasq (the DNS gap happened twice) | — | `abl-manage.sh`, `adblock-lean`, `tests/test-boot-load.sh` |
 | `ABL_UPD_CHANNEL=local-fork`: upstream update check off, `update` refuses to run (it would replace the fork) | — | `adblock-lean` |
-| Native engine (`engine=native`, opt-in, Flint 2): block index in a Rust filter (`native/abl-engine`) instead of a dnsmasq blockset; `abl-native.sh` (gate, index swap `.new`→`.bk`→`mv`→`ctl reload <sha>`, health check, pause), `abl-native-uci.sh` (apply/revert of dnsmasq's `server` list), init `abl-engine` (START=18), statistics from the filter; `engine=dnsmasq` path unchanged | — | `abl-native.sh`, `abl-native-uci.sh`, `etc/init.d/abl-engine`, `abl-lib.sh`, `abl-process.sh`, `abl-manage.sh`, `adblock-lean`, `abl-stats.sh` |
+| Native engine (`engine=native`, opt-in, aarch64 routers): block index in a Rust filter (`native/abl-engine`) instead of a dnsmasq blockset; `abl-native.sh` (gate, index swap `.new`→`.bk`→`mv`→`ctl reload <sha>`, health check, pause), `abl-native-uci.sh` (apply/revert of dnsmasq's `server` list), init `abl-engine` (START=18), statistics from the filter; `engine=dnsmasq` path unchanged | — | `abl-native.sh`, `abl-native-uci.sh`, `etc/init.d/abl-engine`, `abl-lib.sh`, `abl-process.sh`, `abl-manage.sh`, `adblock-lean`, `abl-stats.sh` |
 | Tests: `tests/test-*.sh` (run with busybox; `tools/ci.sh` of the repository runs them all) | — | `tests/` |
 
 ## List status for the web interface
@@ -72,3 +72,7 @@ change once upstream has an equivalent.
 
 Raw lists may contain `*.domain` entries (`val_entry_regex` accepts them). With a large blockset, such wildcard
 `local=` entries make dnsmasq 2.93 noticeably slower for every uncached query (see the table above). Worth reporting upstream.
+
+**2026-12:** one engine. The DNS filter (`native/abl-engine`) replaced the dnsmasq blockset: the shell merge/pack pipeline,
+the early boot restore of a blockset, the dnsmasq statistics collector and presets mini/small are gone, and the plugin is
+for aarch64 only. Rows above about those describe earlier versions.

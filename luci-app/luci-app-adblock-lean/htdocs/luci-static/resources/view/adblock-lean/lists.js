@@ -10,6 +10,7 @@
 'require view.adblock-lean.liststatus as liststatus';
 
 var callGetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'get_subscriptions', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
+var callStatus = rpc.declare({ object: 'luci.adblock-lean', method: 'status', expect: { '': {} } });
 var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscriptions', params: [ 'text' ], expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
 var callSetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'set_local', params: [ 'kind', 'text', 'dry_run' ], expect: { '': {} } });
@@ -25,6 +26,44 @@ var STYLE = '.abl-status-inline{display:none;margin-top:.35em}' +
 
 // results of the last download, by list address
 var lastResults = Object.create(null);
+var lastRunAt = 0;
+
+// After Save & Apply: the update runs in the background on the router; the Last update column is refreshed when it ends.
+// One watch at a time (a new Save & Apply replaces it); it always ends with a note.
+var watchId = 0;
+function watchUpdate(since) {
+	var id = ++watchId, tries = 180, sawBusy = false, idle = 0; // 180 × 5 s: up to 15 minutes
+	var done = function(msg, type) { if (id === watchId) note(msg, type); };
+	var step = function() {
+		if (id !== watchId)
+			return;
+		if (tries-- <= 0)
+			return done(_('No result of the list update after 15 minutes: see the Overview page.'), 'warning');
+		window.setTimeout(function() {
+			callStatus().then(function(r) {
+				if (id !== watchId)
+					return;
+				if (r && String(r.state).indexOf('busy') === 0) { sawBusy = true; idle = 0; return step(); }
+				if (r && (r.run_at || 0) > since) {
+					lastResults = liststatus.map(r.list_status);
+					lastRunAt = r.run_at;
+					Array.prototype.forEach.call(document.querySelectorAll('#abl-subs tr'), function(tr) {
+						if (tr.querySelector('.abl-src'))
+							showStatus(tr);
+					});
+					return done(r.run_ok ? _('The list update has finished: see the Last update column.') :
+						_('The list update has finished, but no new blocklist was installed: see the Last update column and the Overview page.'),
+						r.run_ok ? 'info' : 'warning');
+				}
+				// not running and no new result: it ended early (or never started)
+				if (sawBusy || ++idle >= 3)
+					return done(_('The list update has ended without a result: see the Overview page and the system log.'), 'warning');
+				step();
+			}, step);
+		}, 5000);
+	};
+	step();
+}
 
 // text goes into .value, never through innerHTML
 function textarea(id, text) {
@@ -181,6 +220,7 @@ return view.extend({
 			return E('div', { 'class': 'alert-message warning' }, document.createTextNode(subs.error));
 
 		lastResults = liststatus.map(subs.list_status);
+		lastRunAt = subs.run_at || 0;
 		var idx = 0;
 		var presetSel = E('select', { 'class': 'cbi-input-select', 'id': 'abl-preset' }, [ E('option', { 'value': '' }, _('Add a ready-made list…')) ].concat(
 			PRESETS.map(function(g) {
@@ -379,7 +419,8 @@ return view.extend({
 			return callAction('start').then(function(r) {
 				if (!r.ok)
 					throw new Error(r.error || _('Update did not start'));
-				note(_('Saved. Lists are updating now: see the Overview page.'), 'info');
+				note(_('Saved. Lists are updating now (1–3 minutes); this page shows the result when it is done.'), 'info');
+				watchUpdate(lastRunAt);
 			});
 		});
 	},

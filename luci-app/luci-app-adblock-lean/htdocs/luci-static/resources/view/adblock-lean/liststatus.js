@@ -9,6 +9,7 @@ var LOOK = {
 	ok: [ '#2e7d32', '✓' ],
 	fail: [ '#c62828', '!' ],
 	warn: [ '#e65100', '!' ],
+	stale: [ '#9a7b00', '◔' ],
 	off: [ '#8a8a8a', '–' ],
 	unknown: [ '#8a8a8a', '?' ]
 };
@@ -112,6 +113,13 @@ function switchBox(attrs) {
 	return E('input', a);
 }
 
+// a downloaded list whose content has not changed for this long may no longer be maintained
+var STALE_DAYS = 90;
+
+function stale(entry) {
+	return !!(entry && entry.ok && entry.changed && entry.at - entry.changed > STALE_DAYS * 86400);
+}
+
 function when(ts) {
 	return fmtTime(ts, 'minute');
 }
@@ -139,6 +147,7 @@ return baseclass.extend({
 	setTz: setTz,
 	switchBox: switchBox,
 	fmtTime: fmtTime,
+	stale: stale,
 
 	// the router's list_status array as a map by list address
 	map: function(list) {
@@ -153,6 +162,11 @@ return baseclass.extend({
 			return badge('off', _('Switched off'));
 		if (!entry)
 			return badge('unknown', _('Not updated yet'));
+		if (stale(entry))
+			return badge('stale', _('Updated, but unchanged'), [
+				when(entry.at),
+				_('same content since %s: may be abandoned').format(fmtTime(entry.changed, 'date'))
+			]);
 		if (entry.ok)
 			return badge('ok', _('Updated'), when(entry.at));
 		return badge('fail', _('Failed: %s').format(reason(entry.reason)), [

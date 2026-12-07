@@ -6,26 +6,24 @@
 #   ./install.sh [options] root@<router>   on your computer
 #
 # In a terminal the installer looks at the router and asks about everything not given as an option;
-# the DNS settings are changed only if you agree (and put back if DNS stops working).
-# Components (the blocker is always installed):
+# it shows the plan first; a DNS change that stops names from resolving is put back.
+# For aarch64 (ARM64) routers only. Always installed: the blocker and its DNS filter.
+# Components:
 #   --gui / --no-gui          LuCI pages: Services -> Adblock-lean-plus (subscriptions, schedule, status)
 #   --doh / --no-doh          https-dns-proxy with three DoH upstreams (Cloudflare, AdGuard unfiltered, Quad9)
 #   --doh-gui / --no-doh-gui  also luci-app-https-dns-proxy (LuCI page for the DoH upstreams); --doh-gui implies --doh
-#   --use-doh / --keep-dns    point dnsmasq at the DoH proxies (default with --doh) / leave its upstreams alone
+#   --use-doh / --keep-dns    point dnsmasq at the DoH proxies (default with --doh) / keep the DNS servers it uses
 #   --utils / --no-utils      gawk, GNU sed, coreutils-sort: faster list processing
 # Blocklists (new installation):
 #   --instance N   dnsmasq instance to filter (default: the only one; required when there are several)
-#   --preset P     mini|small|medium|large|huge: adblock-lean's list/size presets (default: chosen from the
+#   --preset P     medium|large|huge: adblock-lean's list/size presets (default: chosen from the
 #                  router's RAM as adblock-lean does; 'huge' = HaGeZi Pro + TIF full, for 1 GB routers)
 #   --lists adguard  add AdGuard DNS filter and AdGuard Popup Hosts to the preset's HaGeZi lists
 #   --persist / --no-persist  keep the blocklist on flash: filtering right after boot, but the file (several MB)
 #                  is rewritten on every update; for routers with eMMC/SSD or a USB stick
-# Native engine (Flint 2 only, aarch64; off by default, nothing changes in how DNS works until it is switched on):
-#   --native            install the abl-engine binary of this version from the GitHub release (SHA256 checked), its
-#                       init script and the user it runs as; the engine itself is switched on later (README)
-#   --native-file PATH  the same with a binary you have (still checked against PATH.sha256 if that file exists)
+#   --native-file PATH  take this filter binary instead of the release one (checked against PATH.sha256)
 # After install:
-#   --start / --no-start      download the lists and load them into dnsmasq now
+#   --start / --no-start      download the lists and load them now
 #   --enable / --no-enable    start at boot (also installs the early boot filter and the sysupgrade keep-file)
 # Other:
 #   -y, --yes      ask nothing, take the recommended answers
@@ -44,12 +42,11 @@ usage() { sed -n '2,/^set -eu$/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 # empty = not given: asked in a terminal
-NATIVE='' NATIVE_FILE='' GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE=''
+NATIVE_FILE='' GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE=''
 INSTANCE='' PRESET='' LISTS='' UPGRADE=0 DRY=0 YES=0 HOST=''
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--native) NATIVE=1 ;;
-		--native-file) NATIVE=1 NATIVE_FILE=${2:?--native-file needs a path}; shift ;;
+		--native-file) NATIVE_FILE=${2:?--native-file needs a path}; shift ;;
 		--gui) GUI=1 ;;
 		--no-gui) GUI=0 ;;
 		--doh) DOH=1 ;;
@@ -80,7 +77,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$HOST" ] || [ -f /etc/openwrt_release ] || usage 1
 case "$LISTS" in ''|adguard) ;; *) echo "--lists: only 'adguard' is supported" >&2; exit 1 ;; esac
-case "$PRESET" in ''|mini|small|medium|large|huge) ;; *) echo "--preset: mini, small, medium, large or huge" >&2; exit 1 ;; esac
+case "$PRESET" in ''|medium|large|huge) ;; *) echo "--preset: medium, large or huge" >&2; exit 1 ;; esac
 case "$INSTANCE" in *[!A-Za-z0-9_]*) echo "--instance: letters, digits and _ only" >&2; exit 1 ;; esac
 
 FILES="adblock-lean/adblock-lean adblock-lean/usr adblock-lean/etc luci-app/luci-app-adblock-lean/root luci-app/luci-app-adblock-lean/htdocs config/https-dns-proxy tools/remote-install.sh get.sh uninstall.sh"
@@ -89,7 +86,7 @@ for f in $FILES; do
 done
 
 set -- "GUI=$GUI" "DOH=$DOH" "DOH_GUI=$DOH_GUI" "USE_DOH=$USE_DOH" "UTILS=$UTILS" "INSTANCE=$INSTANCE" "PRESET=$PRESET" \
-	"LISTS=$LISTS" "NATIVE=${NATIVE:-0}" "NATIVE_FILE=$NATIVE_FILE" "PERSIST=$PERSIST" "START=$START" "ENABLE=$ENABLE" "UPGRADE=$UPGRADE" "DRY=$DRY" "YES=$YES"
+	"LISTS=$LISTS" "NATIVE_FILE=$NATIVE_FILE" "PERSIST=$PERSIST" "START=$START" "ENABLE=$ENABLE" "UPGRADE=$UPGRADE" "DRY=$DRY" "YES=$YES"
 
 # no router address: we are on the router, install from this directory
 [ -n "$HOST" ] || exec sh "$HERE/tools/remote-install.sh" "$@"

@@ -259,11 +259,7 @@ if [ "$blocker" = 1 ]; then
 			say "  WARNING: could not give dnsmasq its own upstream servers back; the native engine is left installed"
 		fi
 	fi
-	# statistics, if they were on: dnsmasq's query log off, the collector and its service removed
-	if [ -f /usr/lib/adblock-lean/abl-stats.sh ] && { [ -f "$CFG/stats" ] || [ -e /etc/init.d/adblock-lean-stats ]; }; then
-		sh /usr/lib/adblock-lean/abl-stats.sh off 2>&1 | grep -E "ERROR|WARNING" | sed 's/^/  /'
-	fi
-	# whatever 'off' did (it refuses while a switch is running): no query log may stay on without its reader
+	# statistics setting; and what versions with the dnsmasq engine left (collector service, query log)
 	[ ! -x /etc/init.d/adblock-lean-stats ] || { /etc/init.d/adblock-lean-stats disable; /etc/init.d/adblock-lean-stats stop; } >/dev/null 2>&1
 	if ls /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf >/dev/null 2>&1; then
 		rm -f /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf; /etc/init.d/dnsmasq restart >/dev/null 2>&1

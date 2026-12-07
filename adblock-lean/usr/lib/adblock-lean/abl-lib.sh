@@ -9,14 +9,12 @@
 
 ### GLOBAL VARIABLES
 ABL_CRON_SVC_PATH=/etc/init.d/cron
-ALL_PRESETS="mini small medium large huge"
+ALL_PRESETS="medium large huge"
 
 # PRESETS
 # lists_cnt - urls count, cnt - target elements count, mem - intended device memory in MB
 # shellcheck disable=SC2034
 {
-	mini_lists="hagezi:pro.mini" mini_lists_cnt=1 mini_cnt=85000 mini_mem=64
-	small_lists="hagezi:pro" small_lists_cnt=1 small_cnt=250000 small_mem=128
 	medium_lists="hagezi:pro hagezi:tif.mini" medium_lists_cnt=2 medium_cnt=350000 medium_mem=256
 	large_lists="hagezi:pro hagezi:tif.medium" large_lists_cnt=2 large_cnt=750000 large_mem=512
 	huge_lists="hagezi:pro hagezi:tif" huge_lists_cnt=2 huge_cnt=2400000 huge_mem=1024
@@ -670,7 +668,7 @@ do_setup()
 #  GP_PRINT_DESC: print description
 #  GP_PRINT_VALS: print values
 # Input:
-#  1: preset name (mini|small|medium|large|huge)
+#  1: preset name (medium|large|huge)
 # Output via vars:
 #  2: entries count
 #  3: lists count
@@ -871,7 +869,7 @@ print_def_cfg_blockset()
 
 	[ -n "${set_id}" ] || bad_args "${me}" "${@}"
 
-	: "${preset:=small}"
+	: "${preset:=medium}"
 	is_included "${preset}" "${ALL_PRESETS:?}" || { reg_fail "${me}: invalid preset '${preset}'."; return 1; }
 
 	get_preset "${preset}" _ _ _ _ pdc_lists pdc_max_part_size pdc_max_set_size pdc_min_entries &&
@@ -968,7 +966,7 @@ print_def_cfg_global()
 		esac
 	done
 
-	: "${preset:=small}"
+	: "${preset:=medium}"
 	is_included "${preset}" "${ALL_PRESETS:?}" || { reg_fail "${me}: invalid preset '${preset}'."; return 1; }
 
 	cat <<-EOT | if [ -n "${print_types}" ]; then cat; else ${SED_CMD} 's/[ \t]*@.*//'; fi
@@ -1016,10 +1014,6 @@ print_def_cfg_global()
 	# Unload previous blockset from memory and restart dnsmasq before generation of new blockset.
 	# Helps to free up memory during blockset generation - 'auto' or enable (1) or disable (0)
 	unload_blockset_before_update="auto" @ auto|0|1
-
-	# Engine which applies the blocklists: 'dnsmasq' (blockset file loaded by dnsmasq) or 'native' (compact index and a
-	# small DNS filter, Flint 2 only, needs the abl-engine binary; falls back to 'dnsmasq' when its conditions are not met)
-	engine="dnsmasq" @ dnsmasq|native
 
 	# Start delay in seconds when service is started from system boot
 	boot_start_delay_s="30" @ uint
@@ -1144,7 +1138,7 @@ do_gen_blockset_config()
 	else
 		# determine preset for luci
 		case "${luci_preset}" in
-			''|auto) get_def_preset preset totalmem || { reg_msg "Falling back to preset 'small'."; preset=small; } ;;
+			''|auto) get_def_preset preset totalmem || { reg_msg "Falling back to preset 'medium'."; preset=medium; } ;;
 			*) preset="${luci_preset}"
 		esac
 	fi

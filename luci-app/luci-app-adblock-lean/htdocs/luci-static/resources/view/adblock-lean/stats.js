@@ -173,7 +173,7 @@ return view.extend({
 
 	renderSettings: function(st) {
 		var self = this, mode = st.mode || 'off', on = mode !== 'off', busy = !!st.running;
-		// a change of the mode takes effect at once (the router restarts dnsmasq or the filter): no Apply button
+		// a change of the mode takes effect at once (the router restarts the filter): no Apply button
 		var apply = function(m) {
 			return callSetStats(m).then(function(r) {
 				if (!r || !r.ok) throw new Error((r && r.error) || _('failed'));
@@ -196,18 +196,14 @@ return view.extend({
 			ev.target.disabled = true;
 			return apply(on ? 'off' : 'log');
 		} });
-		var mb = (+st.segs || 4) / 2;
 		var sub = 'display:block;margin:.45em 0 0 3.4em';
 		return E([], [
-			// native engine: the filter counts the queries itself (at most 20,000 queries / 2 MB of names in its query log)
-			E('p', {}, st.native_stats
-				? _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and started anew after a reboot or a restart of the filter. The filter counts the queries it answers; dnsmasq logs nothing.')
-				: _('Optional. Kept in RAM only (at most about %d MB of query log) and started anew after a reboot. To collect it, dnsmasq logs every query; this costs well under 1 ms per answer.').format(mb)),
+			E('p', {}, _('Optional. Kept in RAM only (a query log of at most 20,000 queries, about 2 MB) and started anew after a reboot or a restart of the filter. The filter counts the queries it answers; dnsmasq logs nothing.')),
 			st.stopped ? E('div', { 'class': 'alert-message warning' }, [ T(_('Stopped for safety: %s. Switch it off and on again to restart.').format(st.stopped)) ]) : '',
 			E('div', { 'style': 'display:flex;gap:.7em;align-items:center' }, [
 				sw,
 				E('label', { 'for': 'abl-stats-on', 'style': 'font-weight:bold;cursor:pointer' }, _('Statistics')),
-				busy ? E('span', { 'class': 'spinning' }, st.native_stats ? _('Applying: the filter restarts…') : _('Applying: dnsmasq restarts…'))
+				busy ? E('span', { 'class': 'spinning' }, _('Applying: the filter restarts…'))
 					: E('span', { 'style': 'opacity:.75' }, on ? _('on') : _('off'))
 			]),
 			// only while it is on: what it keeps and what this page shows
@@ -246,7 +242,7 @@ return view.extend({
 			if (h[1] > 0 && (!peak || h[1] > peak.total)) peak = { ts: t, total: h[1] };
 			slots.push({ ts: t, parts: [ [ h[2], C_BLOCKED ], [ h[3], C_CACHE ], [ Math.max(0, h[1] - h[2] - h[3]), C_ALLOWED ] ],
 				title: '%s–%s: %s %s — %s %s (%s), %s %s, %s %s'.format(hhmm(t), hhmm(t + 3600), fmtInt(h[1]), _('queries'),
-					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('allowed from the cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), st.native_stats ? _('allowed, asked upstream') : _('other allowed')) });
+					fmtInt(h[2]), _('blocked'), pct(h[2], h[1]), fmtInt(h[3]), _('allowed from the cache'), fmtInt(Math.max(0, h[1] - h[2] - h[3])), _('allowed, asked upstream')) });
 			lslots.push({ ts: t, value: lat[t] != null ? lat[t] : null, title: '%s–%s: %s'.format(hhmm(t), hhmm(t + 3600), lat[t] != null ? lat[t] + ' ms' : _('no data')) });
 		}
 		// one line per upstream server when the filter keeps them (hourly mean of each), else the single mean line
@@ -282,7 +278,7 @@ return view.extend({
 			]),
 			E('h4', {}, _('Queries per hour')),
 			E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(peak ? _('One bar is one hour; the last bar is the current hour so far. Busiest hour: %s queries at %s.').format(fmtInt(peak.total), hhmm(peak.ts)) : _('One bar is one hour; the last bar is the current hour so far.')) ]),
-			legend([ [ C_ALLOWED, st.native_stats ? _('allowed, asked upstream') : _('other allowed') ], [ C_CACHE, _('allowed from the cache') ], [ C_BLOCKED, _('blocked') ] ]),
+			legend([ [ C_ALLOWED, _('allowed, asked upstream') ], [ C_CACHE, _('allowed from the cache') ], [ C_BLOCKED, _('blocked') ] ]),
 			chart(slots, 'bars', _('queries')),
 			showUp ? E('h4', { 'style': 'margin-top:1.2em' }, _('Upstream answer time, ms')) : '',
 			showUp ? E('p', { 'style': 'font-size:90%;margin:.2em 0' }, [ T(_('How long the DNS servers behind the router take to answer: one point is the mean of one hour, in milliseconds. A gap means no measurement in that hour.')) ]) : '',
@@ -291,7 +287,7 @@ return view.extend({
 			!showUp || names.length ? '' : used.length ? E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [ T(up.map(function(u) {
 				return '%s%s: %s ms'.format(u[4] || u[0], u[4] ? ' (' + u[0] + ')' : '', u[1]);
 			}).join(' · ') + (st.upstream_age != null ? ' — ' + _('%d min ago').format(Math.floor(st.upstream_age / 60)) : '')) ]) :
-				E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, E('em', {}, _('No answer times yet: dnsmasq reports them every few minutes while this page is open.')))
+				E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, E('em', {}, _('No answer times yet.')))
 		]);
 	},
 
@@ -320,10 +316,10 @@ return view.extend({
 				E('h4', {}, _('Most blocked names')),
 				mini([ _('Name'), _('Count') ], (st.top_blocked || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'blocked'), fmtInt(t[1]) ]; }), _('None yet'), tint('b'))
 			]),
-			st.native_stats ? E('div', {}, [
+			E('div', {}, [
 				E('h4', {}, _('Most requested names (allowed)')),
 				mini([ _('Name'), _('Count') ], (st.top_allowed || []).map(function(t) { return [ self.pick(st, t[0], t[0], 'allowed'), fmtInt(t[1]) ]; }), _('None yet'), tint('f'))
-			]) : '',
+			]),
 			E('div', {}, [
 				E('h4', {}, _('Busiest devices')),
 				mini([ _('Device'), _('Queries') ], (st.top_clients || []).map(function(t) {

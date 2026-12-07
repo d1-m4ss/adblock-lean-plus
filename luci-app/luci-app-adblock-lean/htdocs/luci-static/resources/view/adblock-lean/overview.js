@@ -243,7 +243,7 @@ return view.extend({
 			row(_('Lists last updated'), fmtAge(st.updated, st.now)),
 			row(_('Last update took'), st.last_duration || '-'),
 			row(_('Automatic update'), this.renderSchedule(st)),
-			row(_('Start at boot'), st.enabled ? (st.early_boot ? _('Yes, filtering from the dnsmasq start') : _('Yes')) : _('No')),
+			row(_('Start at boot'), st.enabled ? _('Yes') : _('No')),
 			row(_('dnsmasq'), st.dnsmasq_running ? _('running') : E('strong', { 'style': 'color:#c62828' }, _('not running'))),
 			row(_('adblock-lean-plus version'), st.version || '?'),
 			// the blockset id matters only to someone who set up more than one
@@ -266,11 +266,11 @@ return view.extend({
 				[ other, '#9e9e9e', _('rest of the system') ],
 				[ available, 'transparent', _('available') ]
 			], +r.mem_total)),
-			row(r.engine_rss ? _('dnsmasq') : _('dnsmasq, blocklist included'), fmtKB(r.dnsmasq_rss)),
-			r.engine_rss ? row(_('Native filter, blocklist included'), fmtKB(r.engine_rss)) : '',
+			row(_('dnsmasq'), fmtKB(r.dnsmasq_rss)),
+			row(_('DNS filter, blocklist included'), r.engine_rss ? fmtKB(r.engine_rss) : _('not running')),
 			row(_('DoH proxies'), r.doh_rss ? fmtKB(r.doh_rss) : _('not running')),
 			row(_('Together'), E('strong', {}, _('%s of %s').format(fmtKB(own), fmtKB(r.mem_total)) + ' (' + Math.round(100 * own / r.mem_total) + '%)')),
-			row(r.native_index ? _('Blocklist index') : _('Blocklist file'), r.blockset_size ? (r.native_index ? _('%s, %s') : _('%s, compressed, %s')).format(fmtKB(r.blockset_size), r.blockset_on_flash ? _('on flash') : _('in RAM')) : '-')
+			row(_('Blocklist index'), r.blockset_size ? _('%s, %s').format(fmtKB(r.blockset_size), r.blockset_on_flash ? _('on flash') : _('in RAM')) : '-')
 		];
 		if (r.flash_total)
 			rows.push(row(_('Free flash space'), _('%s of %s').format(fmtKB(r.flash_free), fmtKB(r.flash_total))));
@@ -421,11 +421,14 @@ return view.extend({
 			showUniq ? E('th', { 'class': 'th right', 'title': _('Domains that none of the other block lists has') }, _('Unique')) : '',
 			E('th', { 'class': 'th right' }, _('Download size'))
 		]) ];
-		var self = this;
+		var self = this, anyStale = false;
 		lists.forEach(function(l) {
 			var result = results[liststatus.key(l.name)];
 			// the figures are those of the blockset in use; a newer attempt may have failed
+			if (liststatus.stale(result))
+				anyStale = true;
 			var entries = !result ? fmtInt(l.lines)
+				: liststatus.stale(result) ? liststatus.badge('stale', fmtInt(l.lines), _('same content since %s').format(liststatus.fmtTime(result.changed, 'date')), true)
 				: result.ok ? liststatus.badge('ok', fmtInt(l.lines), null, true)
 				: liststatus.badge('fail', fmtInt(l.lines), _('Last attempt failed: %s').format(liststatus.reason(result.reason)), true);
 			rows.push(E('tr', { 'class': 'tr' }, [
@@ -468,7 +471,7 @@ return view.extend({
 				rows.push(figure(_('Allow rules loaded as well'), '+' + fmtInt(allowRules)));
 		}
 		rows.push(E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td' }, E('strong', {}, _('In dnsmasq after merging duplicates'))),
+			E('td', { 'class': 'td' }, E('strong', {}, _('Blocked after merging duplicates'))),
 			E('td', { 'class': 'td right' }, E('strong', {}, fmtInt(st.entries))),
 			showUniq ? E('td', { 'class': 'td' }, '') : '',
 			E('td', { 'class': 'td' }, '')
@@ -479,6 +482,7 @@ return view.extend({
 			E('p', { 'style': 'font-size:90%;opacity:.8;margin:.6em 0' }, [
 				// the signs of the table, explained under it
 				liststatus.badge('ok', _('the list was loaded at the last update; the number is its entries (0: the list is empty, e.g. a local list with nothing in it).')),
+				anyStale ? liststatus.badge('stale', _('loaded, but its content has not changed for 90 days or more: the list may no longer be maintained.')) : '',
 				showUniq ? E('div', {}, _('Unique: domains that no other block list has (allowlisted ones included).')) : '',
 				showUniq ? liststatus.badge('warn', _('under 1% of the list: it adds almost nothing, switching it off loses little.')) : ''
 			]),
@@ -499,7 +503,7 @@ return view.extend({
 			}, label);
 		}
 		var b = [];
-		b.push(btn(_('Update lists now'), 'start', 'cbi-button-apply', _('Download every list again and reload dnsmasq')));
+		b.push(btn(_('Update lists now'), 'start', 'cbi-button-apply', _('Download every list again')));
 		if (st.state === 'active') {
 			b.push(btn(_('Pause'), 'pause', 'cbi-button-neutral', _('Stop blocking, keep the blockset for a quick resume')));
 			b.push(btn(_('Stop'), 'stop', 'cbi-button-negative', _('Stop blocking and unload the lists')));

@@ -12,6 +12,7 @@ main() {
 	url=https://codeload.github.com/d1-m4ss/adblock-lean-plus/tar.gz/refs/heads/main
 	dir=/tmp/ablp
 	[ -f /etc/openwrt_release ] || { echo "Run this on the OpenWrt router (ssh root@192.168.1.1)."; return 1; }
+	[ "$(uname -m)" = aarch64 ] || { echo "adblock-lean-plus is for aarch64 (ARM64) routers only; this one is $(uname -m)."; return 1; }
 	case "$0" in *adblock-lean-plus-update) set -- --upgrade "$@" ;; esac
 	rm -rf "$dir"
 	mkdir -p "$dir" || return 1
@@ -30,6 +31,9 @@ main() {
 	sh install.sh "$@" || rc=$?
 	cd /
 	rm -rf "$dir"
+	# the one-line install leaves nothing behind (the installed update command is a copy in /usr/sbin and stays)
+	# (kept after a dry run or a failure, to run it again)
+	case " $* " in *" --dry-run "*) ;; *) [ "$rc" != 0 ] || case "$0" in /tmp/get.sh) rm -f "$0" ;; esac ;; esac
 	return "$rc"
 }
 { main "$@"; exit $?; }

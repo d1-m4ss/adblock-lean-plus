@@ -5,13 +5,12 @@
 # /tmp/adblock-lean-plus-install over SSH and runs it from there.
 set -u
 GUI='' DOH='' DOH_GUI='' USE_DOH='' UTILS='' PERSIST='' START='' ENABLE='' INSTANCE='' PRESET='' LISTS=''
-UPGRADE=0 DRY=0 YES=0 NATIVE=0 NATIVE_FILE=''
+UPGRADE=0 DRY=0 YES=0 NATIVE_FILE=''
 for kv in "$@"; do
 	case "$kv" in
 		GUI=|GUI=[01]|DOH=|DOH=[01]|DOH_GUI=|DOH_GUI=[01]|USE_DOH=|USE_DOH=[01]|UTILS=|UTILS=[01]) eval "$kv" ;;
 		PERSIST=|PERSIST=[01]|START=|START=[01]|ENABLE=|ENABLE=[01]|UPGRADE=[01]|DRY=[01]|YES=[01]|LISTS=|LISTS=adguard) eval "$kv" ;;
-		PRESET=|PRESET=mini|PRESET=small|PRESET=medium|PRESET=large|PRESET=huge) eval "$kv" ;;
-		NATIVE=[01]) eval "$kv" ;;
+		PRESET=|PRESET=medium|PRESET=large|PRESET=huge) eval "$kv" ;;
 		NATIVE_FILE=*) NATIVE_FILE=${kv#NATIVE_FILE=} ;;
 		INSTANCE=*) INSTANCE=${kv#INSTANCE=}; case "$INSTANCE" in *[!A-Za-z0-9_]*) echo "bad instance name"; exit 1 ;; esac ;;
 		*) echo "unexpected argument: $kv"; exit 1 ;;
@@ -60,17 +59,6 @@ ask() {
 		eval "UNASKED_$1=1"
 	fi
 	eval "$1=\$_a"
-}
-
-# whether installing the DoH proxies is recommended (rec=1/0); 1: other resolvers set up 2: MemTotal in KB
-doh_default() {
-	rec=1; [ -z "$1" ] || rec=0
-	# MemTotal of a 128 MB router is about 105-125 MB
-	[ "$2" -ge $(( 160 * 1024 )) ] && return 0
-	rec=0
-	[ -z "${DOH:-}" ] || return 0 # asked for or declined on the command line
-	say "    note: $(($2 / 1024)) MB of RAM is tight (a 128 MB VM had 7 MB free at the lowest during an update with preset small);"
-	say "          the DoH proxies need about 9 MB more, so they are not installed unless you ask for them (--doh)"
 }
 
 # an earlier build (never released) installed a DoH fallback service: turn it off, which removes what it set in
@@ -131,6 +119,8 @@ plain_upstreams() {
 }
 # dnsmasq forwards only to proxies on this router
 local_only() {
+	# without DoH the filter asks the router's own DNS servers through the forwarder: not local proxies
+	[ ! -f "$CFG/forwarder.conf" ] || return 1
 	[ "$(uci -q get "dhcp.$INSTANCE.noresolv")" = 1 ] || return 1
 	_u=$(plain_upstreams); [ -n "$_u" ] || return 1
 	for _s in $_u; do case "$_s" in '127.0.0.1#'*|'::1#'*) ;; *) return 1 ;; esac; done
@@ -138,6 +128,8 @@ local_only() {
 # dnsmasq forwards only to the https-dns-proxy ports
 uses_doh() {
 	local_only || return 1
+	# behind the native filter, whose upstreams are the proxies: an update must not take the filter out of the path
+	[ -f "$CFG/uci-servers.saved" ] && [ "$(plain_upstreams)" = "127.0.0.1#5359 " ] && return 0
 	_p=" $(doh_ports | tr '\n' ' ') "
 	for _s in $(plain_upstreams); do case "$_p" in *" ${_s#*#} "*) ;; *) return 1 ;; esac; done
 }
@@ -254,6 +246,7 @@ step "Checking the router"
 [ -f /etc/openwrt_release ] || die "this is not OpenWrt"
 . /etc/openwrt_release
 say "  ${DISTRIB_DESCRIPTION:-OpenWrt} (${DISTRIB_ARCH:-?})"
+[ "$(uname -m)" = aarch64 ] || die "adblock-lean-plus is for aarch64 (ARM64) routers only; this one is $(uname -m); nothing changed"
 command -v dnsmasq >/dev/null || die "dnsmasq is not installed"
 v=$(dnsmasq --version 2>/dev/null | sed -n '1s/.*version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
 set -- $v
@@ -267,8 +260,8 @@ say "  package manager: $PKG"
 # preset: as adblock-lean chooses it (highest preset whose RAM, x800 KB, the router has)
 mem_kb=$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)
 if [ -z "$PRESET" ]; then
-	PRESET=mini
-	for p in small:128 medium:256 large:512 huge:1024; do
+	PRESET=medium
+	for p in large:512 huge:1024; do
 		[ "$mem_kb" -ge $(( ${p#*:} * 800 )) ] && PRESET=${p%:*}
 	done
 fi
@@ -291,6 +284,9 @@ fi
 printf '%s\n' "$instances" | grep -qxF -e "$INSTANCE" || die "no dnsmasq instance '$INSTANCE' (have: $(echo $instances))"
 port=$(uci -q get "dhcp.$INSTANCE.port"); port=${port:-53}
 say "  dnsmasq instance: $INSTANCE, port: $port"
+[ "$(printf '%s\n' "$instances" | grep -c .)" = 1 ] || die "only one dnsmasq instance is supported; nothing changed"
+[ "$(uci -q get "dhcp.$INSTANCE.dnssec")" != 1 ] || die "dnsmasq option dnssec is on: not supported; nothing changed"
+[ "$(ls "$CFG"/blockset-*.conf 2>/dev/null | wc -l)" -le 1 ] || die "only one blockset is supported (found several in $CFG); nothing changed"
 
 installed=0
 if [ -e "$SVC" ] || [ -d /usr/lib/adblock-lean ]; then
@@ -346,29 +342,27 @@ if [ "$doh_present" = 1 ]; then
 	[ -n "$DOH" ] || DOH=0
 	[ "$DOH_GUI" = 1 ] && DOH=1
 else
-	doh_default "$others" "$mem_kb"
-	ask DOH "$rec" 0 "Install DoH proxies (Cloudflare, AdGuard unfiltered, Quad9)?"
+	# declined at an earlier install (the forwarder is in use): not suggested again
+	rec=1; { [ -z "$others" ] && [ ! -f "$CFG/forwarder.conf" ]; } || rec=0
+	ask DOH "$rec" 0"Install DoH proxies (encrypted DNS: Cloudflare, AdGuard unfiltered, Quad9)?"
 fi
-if [ "$DOH" = 1 ]; then
+if [ "$DOH" = 1 ] || [ "$doh_present" = 1 ]; then
 	[ ! -f "$DOH_CFG" ] || doh_safe ||
-		die "$DOH_CFG exists and lets https-dns-proxy rewrite dnsmasq or the firewall (dnsmasq_config_update / force_dns). Remove it or set dnsmasq_config_update '-' and force_dns '0' (see config/https-dns-proxy), then run again"
-	if [ "$luci" = 1 ] && ! pkg_installed luci-app-https-dns-proxy; then
-		ask DOH_GUI "$GUI" 0 "Also install the LuCI page for the DoH servers?"
-	fi
+		die "$DOH_CFG lets https-dns-proxy rewrite dnsmasq or the firewall (dnsmasq_config_update / force_dns). Set dnsmasq_config_update '-' and force_dns '0' (see config/https-dns-proxy), then run again"
+fi
+if [ "$DOH" = 1 ] && [ "$luci" = 1 ] && ! pkg_installed luci-app-https-dns-proxy; then
+	ask DOH_GUI "$GUI" 0 "Also install the LuCI page for the DoH servers?"
 fi
 [ -n "$DOH_GUI" ] && [ "$DOH" = 1 ] || DOH_GUI=0
 
+# without the proxies the filter asks the DNS servers the router uses now
 NTPFIX=''
 if [ "$DOH" = 1 ] || [ "$doh_present" = 1 ]; then
-	if [ -f "$DOH_CFG" ] && ! doh_safe; then
-		say "    https-dns-proxy configures dnsmasq itself: upstreams are left to it"
-		USE_DOH=0
-	elif uses_doh; then
+	if uses_doh; then
 		say "    dnsmasq already uses the DoH proxies"
 		[ "$USE_DOH" = 1 ] && [ -n "$(ntp_missing)" ] && NTPFIX=1
 		USE_DOH=0
 	else
-		# a resolver or proxies that were here before this run: the suggestion is to leave DNS alone
 		rec=1; { [ -z "$others" ] && [ "$doh_present" = 0 ]; } || rec=0
 		ask USE_DOH "$rec" "$DOH" "Make dnsmasq use the DoH proxies now (replaces its other upstreams, keeps per-domain entries)?"
 	fi
@@ -425,7 +419,7 @@ else t=skipped; fi
 row "DoH proxies" "$t"
 if [ "$USE_DOH" = 1 ]; then t='switch to the DoH proxies'
 elif { [ "$DOH" = 1 ] || [ "$doh_present" = 1 ]; } && uses_doh; then t='already the DoH proxies'
-else t=unchanged; fi
+else t='kept (not the DoH proxies)'; fi
 row "dnsmasq upstreams" "$t"
 [ ! -e "$WATCH" ] || row "old DoH fallback" remove
 [ "$NTPFIX" != 1 ] || row "time server names" "add a plain-DNS exception"
@@ -438,6 +432,7 @@ t=$(yn "$START"); [ "${UNASKED_START:-0}" != 1 ] || t='not now (not asked)'
 row "start now" "$t"
 if [ "$enabled" = 1 ]; then t='already enabled'; else t=$(yn "$ENABLE"); [ "${UNASKED_ENABLE:-0}" != 1 ] || t='not now (not asked)'; fi
 row "start at boot" "$t"
+row "DNS filter" "$([ -f "$CFG/uci-servers.saved" ] && echo 'update' || echo 'set up behind dnsmasq')"
 
 need_kb=6000
 # a saved blocklist needs room twice during an update
@@ -458,6 +453,36 @@ if [ "$INTERACTIVE" = 1 ]; then
 	[ "$CONFIRM" = 1 ] || { say "Cancelled, nothing was changed."; cleanup; exit 0; }
 fi
 
+# a running list update (also the delayed start after a boot) holds adblock-lean's lock: let it finish first
+_w=0
+while _pid=$(cut -d' ' -f1 /tmp/abl-pid/adblock-lean.pid 2>/dev/null) && [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; do
+	[ "$_w" != 0 ] || say "  adblock-lean is busy (a list update): waiting for it"
+	[ "$_w" -lt 600 ] || die "adblock-lean is still busy after 10 minutes: try again later; nothing changed"
+	sleep 5; _w=$((_w + 5))
+done
+
+# the filter binary of this version: downloaded and checked before anything on the router changes
+fetch_native() {
+	ver=$(sed -n 's/^ABL_VERSION=//p' "$STAGE/adblock-lean/adblock-lean")
+	base="https://github.com/d1-m4ss/adblock-lean-plus/releases/download/v$ver"
+	step "DNS filter (abl-engine $ver)"
+	new=$STAGE/abl-engine.download
+	if [ -z "$NATIVE_FILE" ]; then
+		# curl: OpenWrt's own wget can not download from github.com releases (a response header is too long for it)
+		command -v curl >/dev/null 2>&1 || { say "  installing curl (needed for the download)"; { pkg_update && pkg_add curl; } >/dev/null 2>&1; }
+		command -v curl >/dev/null 2>&1 || return 1
+		curl -fsSL -m 60 -o "$new.sums" "$base/SHA256SUMS" && curl -fsSL -m 120 -o "$new" "$base/abl-engine-aarch64-musl" || return 1
+		want=$(awk '$2 == "abl-engine-aarch64-musl" || $2 == "*abl-engine-aarch64-musl" { print $1; exit }' "$new.sums")
+	else
+		[ -f "$NATIVE_FILE" ] && cp "$NATIVE_FILE" "$new" || return 1
+		want=''; [ -f "$NATIVE_FILE.sha256" ] && want=$(awk '{ print $1; exit }' "$NATIVE_FILE.sha256")
+	fi
+	[ -n "$want" ] && [ "$(sha256sum "$new" | awk '{ print $1 }')" = "$want" ] || { say "  SHA256 of the binary is missing or does not match"; return 1; }
+	chmod 755 "$new" && "$new" --version >/dev/null 2>&1 || { say "  the binary does not run on this router"; return 1; }
+	say "  downloaded and checked"
+}
+fetch_native || die "can not get the filter binary (no release for this version?); the router's settings were not changed. A local file: --native-file PATH"
+
 if [ "$DOH" = 1 ] || [ "$UTILS" = 1 ]; then
 	step "Packages"
 	updated=1; pkg_update || updated=0
@@ -470,9 +495,11 @@ if [ "$DOH" = 1 ]; then
 		new_cfg=1
 		say "  DoH settings written first, so the package leaves dnsmasq and the firewall alone"
 	fi
-	pkgs=https-dns-proxy
+	# proxies that are there already are left as they are (not upgraded)
+	pkgs=''
+	[ "$doh_present" = 1 ] || pkgs=https-dns-proxy
 	[ "$DOH_GUI" = 1 ] && pkgs="$pkgs luci-app-https-dns-proxy"
-	pkg_add $pkgs || die "installing $pkgs failed"
+	[ -z "$pkgs" ] || pkg_add $pkgs || die "installing $pkgs failed"
 	# the package's own default config, saved next to ours, is not needed
 	[ "$new_cfg" = 1 ] && rm -f "$DOH_CFG.apk-new" "$DOH_CFG-opkg"
 	# so that the uninstaller knows the proxies are ours, even after their settings were edited
@@ -494,28 +521,20 @@ for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.sh; do
 		mv "/usr/lib/adblock-lean/${f##*/}.new" "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
 done
 cp "$STAGE/adblock-lean/etc/adblock-lean/99-abl-hotplug.sh" "$CFG/" || die "can not write $CFG"
-# statistics (optional, off until switched on): the parser, and the service that runs the collector. Replaced with a
-# rename: the collector may be running from the old file
-for f in "$STAGE"/adblock-lean/usr/lib/adblock-lean/*.awk; do
-	cp "$f" "/usr/lib/adblock-lean/${f##*/}.new" && chmod 644 "/usr/lib/adblock-lean/${f##*/}.new" &&
-		mv "/usr/lib/adblock-lean/${f##*/}.new" "/usr/lib/adblock-lean/${f##*/}" || die "can not write /usr/lib/adblock-lean"
-done
-cp "$STAGE/adblock-lean/etc/init.d/adblock-lean-stats" /etc/init.d/adblock-lean-stats.new && chmod 755 /etc/init.d/adblock-lean-stats.new &&
-	mv /etc/init.d/adblock-lean-stats.new /etc/init.d/adblock-lean-stats || die "can not write /etc/init.d/adblock-lean-stats"
-# a running collector is ended; procd starts it again from the new files (a service restart would restart dnsmasq twice)
-for p in $(pgrep -f 'abl-stats.sh run' 2>/dev/null); do
-	kill "$p" 2>/dev/null && say "  statistics: the collector restarts with the new version"
-done
+# left by versions with the dnsmasq engine: its statistics collector, query log and boot files
+if [ -e /etc/init.d/adblock-lean-stats ]; then
+	{ /etc/init.d/adblock-lean-stats disable; /etc/init.d/adblock-lean-stats stop; } >/dev/null 2>&1
+	rm -f /etc/init.d/adblock-lean-stats
+fi
+restart_for_log=0
+! ls /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf >/dev/null 2>&1 || { rm -f /tmp/dnsmasq*.d/adblock-lean-plus-stats.conf; restart_for_log=1; }
+rm -rf /tmp/abl-stats /var/run/dnsmasq/abl-q.* /usr/lib/adblock-lean/abl-stats-parse.awk /usr/lib/adblock-lean/abl-native-switch.sh
+rm -f "$CFG"/boot-cs.*
 md5sum "$SVC" /usr/lib/adblock-lean/abl-lib.sh /usr/lib/adblock-lean/abl-process.sh \
 	/usr/lib/adblock-lean/abl-manage.sh /usr/lib/adblock-lean/abl-scheduler.sh /usr/lib/adblock-lean/abl-native.sh > "$CFG/abl-reg.md5" || die "can not register files"
-# the init script of the native filter is always put in place (inert without the binary and without 'engine=native');
-# the binary only with --native
+# the DNS filter: its init script and binary
 cp "$STAGE/adblock-lean/etc/init.d/abl-engine" /etc/init.d/abl-engine.new && chmod 755 /etc/init.d/abl-engine.new &&
 	mv /etc/init.d/abl-engine.new /etc/init.d/abl-engine || die "can not write /etc/init.d/abl-engine"
-# an update of the scripts brings the binary of the same version along (the scripts rely on what it can do)
-NATIVE_AUTO=0
-[ "$NATIVE" = 1 ] || { [ "$UPGRADE" = 1 ] && [ -x /usr/libexec/adblock-lean/abl-engine ] && { NATIVE=1; NATIVE_AUTO=1; }; }
-ndie() { if [ "$NATIVE_AUTO" = 1 ]; then say "  WARNING: $*; the engine binary was not updated"; else die "$*"; fi; }
 fix_native_user() {
 	# the user the filter runs as (no shell, no home): its own uid, never one that exists (453 is dnsmasq's on OpenWrt)
 	if id abl-engine >/dev/null 2>&1 && [ "$(id -u abl-engine)" = "$(id -u dnsmasq 2>/dev/null || echo x)" ]; then
@@ -528,38 +547,12 @@ fix_native_user() {
 		echo "abl-engine:x:$uid:" >> /etc/group
 	fi
 }
-install_native() {
-	step "native engine (abl-engine)"
-	[ "$(uname -m)" = aarch64 ] || { ndie "--native: the engine is built for aarch64 (GL-MT6000 Flint 2); this router is $(uname -m)"; return 1; }
-	ver=$(sed -n 's/^ABL_VERSION=//p' "$SVC")
-	bin_new=/usr/libexec/adblock-lean/abl-engine.new
-	mkdir -p /usr/libexec/adblock-lean || { ndie "can not create /usr/libexec/adblock-lean"; return 1; }
-	if [ -n "$NATIVE_FILE" ]; then
-		[ -f "$NATIVE_FILE" ] || { ndie "--native-file: $NATIVE_FILE not found"; return 1; }
-		cp "$NATIVE_FILE" "$bin_new" || { ndie "can not copy the engine"; return 1; }
-		want=''; [ -f "$NATIVE_FILE.sha256" ] && want=$(awk '{ print $1; exit }' "$NATIVE_FILE.sha256")
-	else
-		base="https://github.com/d1-m4ss/adblock-lean-plus/releases/download/v$ver"
-		say "  downloading abl-engine-aarch64-musl of version $ver"
-		sums=$(mktemp /tmp/ablp-sums.XXXXXX) && wget -q -T 60 -O "$sums" "$base/SHA256SUMS" || { rm -f "$sums"; ndie "can not download $base/SHA256SUMS (no release for this version?); a local file: --native-file PATH"; return 1; }
-		want=$(awk '$2 == "abl-engine-aarch64-musl" || $2 == "*abl-engine-aarch64-musl" { print $1; exit }' "$sums"); rm -f "$sums"
-		wget -q -T 120 -O "$bin_new" "$base/abl-engine-aarch64-musl" || { rm -f "$bin_new"; ndie "can not download the engine from $base"; return 1; }
-	fi
-	[ -n "$want" ] || { rm -f "$bin_new"; ndie "no SHA256 for the engine binary: refusing to install an unchecked file"; return 1; }
-	have=$(sha256sum "$bin_new" | awk '{ print $1 }')
-	[ "$have" = "$want" ] || { rm -f "$bin_new"; ndie "SHA256 of the engine does not match (expected $want, got $have)"; return 1; }
-	chmod 755 "$bin_new" && "$bin_new" --version >/dev/null 2>&1 || { rm -f "$bin_new"; ndie "the engine binary does not run on this router"; return 1; }
-	mv -f "$bin_new" /usr/libexec/adblock-lean/abl-engine || { ndie "can not install the engine"; return 1; }
-	/etc/init.d/abl-engine enable >/dev/null 2>&1
-	say "  abl-engine $(/usr/libexec/adblock-lean/abl-engine --version): installed, init script enabled (S18)"
-	say "  the engine is OFF until you set engine=\"native\" and apply the DNS change (README: Native engine); nothing about DNS changed now"
-}
-[ "$NATIVE" = 1 ] && { install_native || [ "$NATIVE_AUTO" = 1 ]; }
-if [ -x /usr/libexec/adblock-lean/abl-engine ]; then
-	fix_native_user
-	# a running filter must run the new binary, under the right user
-	if [ -S /var/run/abl-engine/ctl.sock ] && [ -f "$CFG/uci-servers.saved" ]; then /etc/init.d/abl-engine restart >/dev/null 2>&1; fi
-fi
+mkdir -p /usr/libexec/adblock-lean && cp "$STAGE/abl-engine.download" /usr/libexec/adblock-lean/abl-engine.new &&
+	chmod 755 /usr/libexec/adblock-lean/abl-engine.new && mv -f /usr/libexec/adblock-lean/abl-engine.new /usr/libexec/adblock-lean/abl-engine ||
+	die "can not install the filter binary"
+fix_native_user
+# a running filter must run the new binary, under the right user
+if [ -S /var/run/abl-engine/ctl.sock ] && [ -f "$CFG/uci-servers.saved" ]; then /etc/init.d/abl-engine restart >/dev/null 2>&1; fi
 # the update and uninstall commands; replaced with a rename, as the update command may be the one running
 for c in get.sh:adblock-lean-plus-update uninstall.sh:adblock-lean-plus-uninstall; do
 	t=/usr/sbin/${c#*:}
@@ -568,6 +561,8 @@ done
 say "  installed $(sed -n 's/^ABL_VERSION=//p' "$SVC")"
 
 step "Configuration"
+# the engine option of earlier versions: there is one engine now
+[ ! -f "$CFG/global.conf" ] || sed -i '/^[[:space:]]*engine=/d;/^[[:space:]]*# Engine which applies the blocklists/d;/^[[:space:]]*# small DNS filter, /d' "$CFG/global.conf"
 gen_cfg() { sh -c ". $SVC; detect_main_utils; . /usr/lib/adblock-lean/abl-lib.sh; print_def_cfg $*"; }
 if [ -f "$CFG/global.conf" ]; then
 	say "  $CFG/global.conf exists: kept"
@@ -628,8 +623,33 @@ fi
 
 remove_old_watch
 
+# the filter goes between dnsmasq and its upstream servers, right before the lists are loaded into it
+enable_native() {
+	nb=/usr/libexec/adblock-lean/abl-engine
+	if [ "$(sh /usr/lib/adblock-lean/abl-native-uci.sh status 2>/dev/null)" = applied ]; then
+		[ "$restart_for_log" = 0 ] || /etc/init.d/dnsmasq restart >/dev/null 2>&1
+		return 0
+	fi
+	step "DNS filter"
+	why=$(sh /usr/lib/adblock-lean/abl-native-uci.sh apply 2>&1) || {
+		[ "$restart_for_log" = 0 ] || /etc/init.d/dnsmasq restart >/dev/null 2>&1
+		say "  WARNING: not set up, nothing is blocked: ${why#abl-native-uci: }"; return 1; }
+	if /etc/init.d/abl-engine enable >/dev/null 2>&1 && { /etc/init.d/abl-engine restart >/dev/null 2>&1; _n=0
+		until "$nb" ctl /var/run/abl-engine/ctl.sock status >/dev/null 2>&1; do _n=$((_n + 1)); [ "$_n" -lt 20 ] || break; sleep 1; done
+		[ "$_n" -lt 20 ]; } && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && { [ "$port" = 0 ] || resolves "$port" openwrt.org 20; }
+	then
+		say "  on"; return 0
+	fi
+	say "  WARNING: names did not resolve through the filter: dnsmasq is back on its own servers (logread -e abl-engine)"
+	sh /usr/lib/adblock-lean/abl-native-uci.sh revert >/dev/null 2>&1
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	/etc/init.d/abl-engine stop >/dev/null 2>&1
+	return 1
+}
+enable_native || failed="$failed dns-filter"
+
 if [ "$START" = 1 ]; then
-	step "Downloading the lists and loading them into dnsmasq (1-3 minutes)"
+	step "Downloading the lists and loading them (1-3 minutes)"
 	if start_blocking; then
 		say "  started"
 	else
@@ -649,21 +669,7 @@ step "Done"
 # no advice about steps that were declined; only about failed ones and those nobody was asked about
 [ "${UNASKED_START:-0}" = 1 ] && say "  to start blocking:    /etc/init.d/adblock-lean start"
 [ "${UNASKED_ENABLE:-0}" = 1 ] && say "  to start at boot:     /etc/init.d/adblock-lean enable"
-# --use-doh replaces dnsmasq's upstreams: advise it only for a switch that was wanted and failed, or where dnsmasq
-# uses the DoH proxies already (then it only adds the time server exceptions)
-case " $failed " in
-	*' dns '*) say "  to try the DNS switch again, run the installer again with: --upgrade --use-doh" ;;
-	*)
-		case "${UNASKED_NTPFIX:-0} $failed " in
-			1*|*' time-servers '*)
-				if [ -x /etc/init.d/https-dns-proxy ] && uses_doh; then
-					say "  to resolve the time server names over plain DNS, run the installer again with: --upgrade --use-doh"
-				else
-					say "  to resolve the time server names over plain DNS, run the installer again in a terminal (--upgrade)"
-					say "  and answer yes to the question about the time servers"
-				fi
-		esac
-esac
+case " $failed " in *' dns '*|*' time-servers '*|*' dns-filter '*) say "  to try again:         adblock-lean-plus-update" ;; esac
 say "  to update:            adblock-lean-plus-update"
 say "  to uninstall:         adblock-lean-plus-uninstall"
 [ "$port" = 53 ] || say "  dnsmasq '$INSTANCE' listens on port $port: clients get filtering only once it answers on port 53 (README: If you already run AdGuard Home)"

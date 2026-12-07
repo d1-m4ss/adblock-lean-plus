@@ -1720,11 +1720,6 @@ set_blocksets_env()
 				11110|11101) sbe_state=0 ;; # running
 				01100) [ "${sbe_path}" = "${cur_path_meta}" ] && sbe_state=3 || sbe_state=1 ;; # paused / stopped
 				01000) [ "${sbe_path}" = "${cur_persist_path}" ] && sbe_state=4 || sbe_state=1 ;;
-				# persistent blockset loaded by the early boot script (adblock-lean-early) before dnsmasq started:
-				# running, but RAM metadata does not exist yet
-				11010) [ -n "${cur_persist_path}" ] && [ "${sbe_path}" = "${cur_persist_path}" ] &&
-						[ "$(${SED_CMD:?} -n '2{s/^#file: //p;q}' "${ABL_CFG_DIR:?}/boot-cs.${sbe_id}" 2>/dev/null)" = "${cur_persist_path}" ] &&
-						sbe_state=0 || sbe_state=1 ;;
 				00000) sbe_state=4 ;; # stopped
 				*) sbe_state=1 ;;
 			esac
@@ -2226,14 +2221,6 @@ set_params()
 inst_failed()
 {
 	local fail_report_ids fail_ids="${1}" fail_id
-	# a blockset that failed to install must not be restored by the early boot script, unless the boot-cs is about a
-	# previous file still untouched on flash (KEPT_FLASH_IDS) rather than the one which failed
-	for fail_id in ${fail_ids}
-	do
-		is_included "${fail_id}" "${KEPT_FLASH_IDS}" && continue
-		rm -f "${ABL_CFG_DIR:?}/boot-cs.${fail_id}"
-	done
-
 	subtract_a_from_b "${inst_fail_reported_ids}" "${fail_ids}" fail_report_ids
 	[ -n "${fail_report_ids}" ] &&
 	{
@@ -2294,7 +2281,7 @@ try_install_blocksets()
 		dmsq_fail_ids \
 		active_ids checked_ok_ids extra_ids \
 		test_domains td_doms td_recs td_passed_ids \
-		boot_loaded_ids boot_skip inactive_ids native_keep_ids nk_rest \
+		boot_skip inactive_ids native_keep_ids nk_rest \
 		\
 		dmsq_stop_ids \
 		\
@@ -2323,9 +2310,7 @@ try_install_blocksets()
 
 	for set_id in ${set_ids}
 	do
-			# loaded by dnsmasq at its start already (early boot script): dnsmasq is left running
-			is_boot_loaded "${set_id}" && { add2list boot_loaded_ids "${set_id}"; continue; }
-			# native engine: the small dnsmasq file is the same as the one dnsmasq runs with; only the index changes
+			# the small dnsmasq file is the same as the one dnsmasq runs with; only the index changes
 			native_conf_unchanged "${set_id}" && { add2list native_keep_ids "${set_id}"; continue; }
 			get_params "${set_id}" run_state
 			case "${run_state}" in
@@ -2367,8 +2352,8 @@ try_install_blocksets()
 			EOF
 		done
 
-		# native engine: the index goes into service together with the conf file (the previous one is kept until the checks pass)
-		native_active && ! native_swap_in "${set_id}" && { inst_failed "${set_id}"; continue; }
+		# the index goes into service together with the conf file (the previous one is kept until the checks pass)
+		native_swap_in "${set_id}" || { inst_failed "${set_id}"; continue; }
 
 		set_params "${set_id}" \
 			cur_md5 \
@@ -2378,17 +2363,13 @@ try_install_blocksets()
 		add2list installed_ids "${set_id}"
 	done
 
-	if [ -n "${installed_ids}" ] && loaded_at_boot dmsq_ok_ids "${installed_ids}" "${boot_loaded_ids}"
+	if [ -n "${installed_ids}" ] && [ -z "${DMSQ_TOUCHED}" ] && subtract_a_from_b "${native_keep_ids}" "${installed_ids}" nk_rest && [ -z "${nk_rest}" ]
 	then
-		boot_skip=1
-		log_msg -fb "${installed_ids}" "" "Blockset{} already loaded by dnsmasq at boot: checking it without restarting dnsmasq."
-	elif [ -n "${installed_ids}" ] && [ -z "${DMSQ_TOUCHED}" ] && subtract_a_from_b "${native_keep_ids}" "${installed_ids}" nk_rest && [ -z "${nk_rest}" ]
-	then
-		# native engine, same dnsmasq file as before: no restart, so no DNS gap; the checks below restart it if it is not so
+		# same dnsmasq file as before: no restart, so no DNS gap; the checks below restart it if it is not so
 		boot_skip=1
 		dmsq_ok_ids="${installed_ids}"
 		set_params "${installed_ids}" run_state=2
-		log_msg -fb "${installed_ids}" "" "Native engine: the dnsmasq file is unchanged, dnsmasq is not restarted{}."
+		log_msg -fb "${installed_ids}" "" "The dnsmasq file is unchanged, dnsmasq is not restarted{}."
 	else
 		[ -n "${installed_ids}" ] && restart_dnsmasq 2 dmsq_ok_ids "${installed_ids}"
 	fi
@@ -2439,35 +2420,20 @@ try_install_blocksets()
 			continue
 		fi
 
-		# native engine: the filter must run this very index and block through dnsmasq, which a test domain answered by
-		# dnsmasq itself does not show
-		if native_active
-		then
-			native_health "${set_id}" ||
-			{
-				reg_fail -fb "${set_id}" "Native engine check failed{}: the filter does not block through dnsmasq."
-				inst_failed "${set_id}"
-				continue
-			}
-			native_drop_bk "${set_id}"
-			native_note_conf "${set_id}"
-		fi
+		# the filter must run this very index and block through dnsmasq, which a test domain answered by dnsmasq itself
+		# does not show
+		native_health "${set_id}" ||
+		{
+			reg_fail -fb "${set_id}" "Filter check failed{}: it does not block through dnsmasq."
+			inst_failed "${set_id}"
+			continue
+		}
+		native_drop_bk "${set_id}"
+		native_note_conf "${set_id}"
 
 		rm_bk "${set_id}"
 
 		set_params "${set_id}" run_state=0
-
-		# remember the conf-script of a checked persistent blockset for the early boot script
-		# (not for the native engine: that file alone, without the index and the filter, is not a blockset)
-		local bcs_path bcs_md5 bcs_in_cd bcs_dirs
-		get_params "${set_id}" bcs_path=cur_path bcs_md5=cur_md5 bcs_in_cd=install_in_cd bcs_dirs=conf_dirs
-		if native_active
-		then
-			rm -f "${ABL_CFG_DIR:?}/boot-cs.${set_id}"
-		else
-			update_boot_cs "${set_id}" "${bcs_path}" "${bcs_md5}" "${bcs_in_cd}" "${bcs_dirs}" ||
-				log_msg -warn -fb "${set_id}" "Failed to save the conf-script for the early boot script{}."
-		fi
 
 		add2list "${try_inst_ok_ids_out_var}" "${set_id}"
 	done
@@ -2633,55 +2599,6 @@ lookup_test_doms()
 		reg_fail "No domain resolved:${_NL_}${fail_report}"
 
 	:
-}
-
-# True at boot for a persistent blockset which the early boot script gave to dnsmasq before it started (run state 0,
-# see the case 11010 in the state check) and which is to be loaded from the same, unchanged file.
-# 1: blockset ID
-is_boot_loaded()
-{
-	local run_state install_path cur_persist_path ibl_cs ibl_file ibl_md5 ibl_cur_md5 \
-		boot_cs="${ABL_CFG_DIR:?}/boot-cs.${1:?}"
-	[ "${ABL_INIT_ACT}" = boot ] && [ -f "${boot_cs}" ] || return 1
-	get_params "${1}" run_state install_path cur_persist_path
-	[ "${run_state}" = 0 ] && [ -n "${install_path}" ] && [ "${install_path}" = "${cur_persist_path}" ] || return 1
-	{ read -r ibl_cs; read -r ibl_file; read -r ibl_md5; } < "${boot_cs}"
-	[ "${ibl_file#"#file: "}" = "${install_path}" ] && [ -n "${ibl_md5#"#md5: "}" ] &&
-		get_md5 ibl_cur_md5 "${install_path}" && [ "${ibl_md5#"#md5: "}" = "${ibl_cur_md5}" ]
-}
-
-# Decides whether dnsmasq can be left running after the install: every installed blockset was loaded at boot by the
-# early boot script (2: is_boot_loaded) with the conf-script now written, and dnsmasq was not stopped or restarted
-# since do_start removed the conf-scripts (DMSQ_TOUCHED). Restarting it would only interrupt DNS again. If so, sets the
-# blocksets to run state 2 as restart_dnsmasq would, and writes them to the var named in 1.
-# 1: var name for output 2: installed blockset IDs 3: those of them loaded at boot (is_boot_loaded)
-loaded_at_boot()
-{
-	local lab_id lab_dirs lab_rest
-	clear_vars "${1:?}"
-	[ -n "${2}" ] && [ -z "${DMSQ_TOUCHED}" ] || return 1
-	subtract_a_from_b "${3}" "${2}" lab_rest
-	[ -z "${lab_rest}" ] || return 1
-	for lab_id in ${2}
-	do
-		get_params "${lab_id}" lab_dirs=conf_dirs
-		same_as_boot_cs "${lab_id}" "${lab_dirs}" || return 1
-	done
-	set_params "${2}" run_state=2
-	export -n "${1}=${2}"
-}
-
-# True when the conf-script of the blockset in every conf-dir is the one the early boot script gave to dnsmasq.
-# 1: blockset ID 2: conf-dirs
-same_as_boot_cs()
-{
-	local sab_dir sab_cs \
-		boot_cs="${ABL_CFG_DIR:?}/boot-cs.${1:?}"
-	sab_cs="$(${SED_CMD:?} 1,3d "${boot_cs}" 2>/dev/null)" && [ -n "${sab_cs}" ] && [ -n "${2}" ] || return 1
-	for sab_dir in ${2}
-	do
-		[ -f "${sab_dir}/${CS_BASE_FNAME:?}.${1}" ] && [ "$(cat "${sab_dir}/${CS_BASE_FNAME}.${1}")" = "${sab_cs}" ] || return 1
-	done
 }
 
 # Blocksets whose test domains did not resolve although they do not block them are kept rather than removed: the DNS

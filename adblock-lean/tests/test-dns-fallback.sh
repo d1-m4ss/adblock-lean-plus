@@ -198,6 +198,7 @@ early_native() {
 	printf "config dnsmasq 'main'\n\tlist server '/lan.example/10.0.0.1'\n\tlist server '127.0.0.1#5359'\n\toption noresolv '1'\n" > "${T}/uci/dhcp"
 	rm -f "${ABL_CFG_DIR}/doh-added-by-installer" "${ABL_CFG_DIR}/uci-servers.saved"
 	[ "${2}" = 1 ] && printf '127.0.0.1#5053\n127.0.0.1#5054\n' > "${ABL_CFG_DIR}/uci-servers.saved"
+	[ "${MARK_DOH:-0}" = 1 ] && : > "${ABL_CFG_DIR}/doh-added-by-installer"
 	printf '#!/bin/sh\n[ "$1" = --version ] && echo ok\n' > "${T}/engine"; chmod +x "${T}/engine"
 	[ "${1}" = 1 ] || rm -f "${T}/engine"
 	(
@@ -215,6 +216,13 @@ early_native 1 1
 check "native: binary present, nothing changed" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5359'"
 early_native 0 0
 check "native: not applied (no saved list), nothing changed" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5359'"
+# the proxies the installer added are gone: out of the path only while the filter uses them, not with the forwarder
+rm -f "${T}/doh-init" "${ABL_CFG_DIR}/forwarder.conf"
+MARK_DOH=1; early_native 1 1
+check "native: proxies gone, upstreams restored" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5053' '127.0.0.1#5054'"
+: > "${ABL_CFG_DIR}/forwarder.conf"; early_native 1 1
+check "native: proxies gone but the forwarder in use, nothing changed" "${got}" "main server='/lan.example/10.0.0.1' '127.0.0.1#5359'"
+rm -f "${ABL_CFG_DIR}/forwarder.conf"; MARK_DOH=0
 
 if [ "${fails}" = 0 ]
 then echo "PASS ${n}/${n}"

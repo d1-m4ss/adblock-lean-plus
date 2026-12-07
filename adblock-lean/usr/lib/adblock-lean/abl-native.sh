@@ -1,7 +1,5 @@
 # shellcheck shell=sh disable=SC2154,SC2034,SC3043
-# adblock-lean-plus: glue for the native engine (abl-engine). Sourced with the other libraries.
-# Everything here is inert unless the option engine="native" is set AND native_active succeeds; the dnsmasq path
-# (engine="dnsmasq", the default) does not call anything from this file except the cheap native_active test.
+# adblock-lean-plus: the engine. A DNS filter (abl-engine) behind dnsmasq holds the block index; dnsmasq loads only a tiny file.
 
 ABL_ENGINE_BIN="${ABL_ENGINE_BIN:-/usr/libexec/adblock-lean/abl-engine}"
 ABL_ENGINE_PORT=5359
@@ -12,14 +10,12 @@ ABL_ENGINE_INDEX_PTR="${ABL_ENGINE_INDEX_PTR:-/etc/adblock-lean/native-index}" #
 ABL_ENGINE_UPSTREAMS="${ABL_ENGINE_UPSTREAMS:-/etc/adblock-lean/upstreams.conf}" # one 127.0.0.1:port per line (filter upstreams)
 ABL_ENGINE_UCI_SAVED="${ABL_ENGINE_UCI_SAVED:-/etc/adblock-lean/uci-servers.saved}" # dnsmasq 'server' list as it was before apply
 ABL_ENGINE_INIT="${ABL_ENGINE_INIT:-/etc/init.d/abl-engine}"
-NATIVE_STATE=   # '' not checked yet, 1 active, 0 not active
 
 # Prints why the native engine can not be used and returns 1; returns 0 when every condition is met.
-# Conditions (STAGE5-DESIGN.md): option set, binary runs, exactly one blockset and one dnsmasq instance, no other resolver in
+# Conditions: binary runs, exactly one blockset and one dnsmasq instance, no other resolver in
 # dnsmasq (noresolv), https-dns-proxy does not rewrite the server list, and the dnsmasq 'server' list is the filter alone.
 native_unusable_reason()
 {
-	[ "${engine:-dnsmasq}" = native ] || { echo "engine is not 'native'"; return 1; }
 	[ -x "${ABL_ENGINE_BIN}" ] && "${ABL_ENGINE_BIN}" --version >/dev/null 2>&1 || { echo "binary '${ABL_ENGINE_BIN}' is missing or does not run"; return 1; }
 	case "$("${ABL_ENGINE_BIN}" --api 2>/dev/null)" in [3-9]|[1-9][0-9]*) ;; *) echo "binary '${ABL_ENGINE_BIN}' is too old for these scripts (needs API 3): update it"; return 1 ;; esac
 	local ids="${SET_IDS}"
@@ -36,40 +32,42 @@ native_unusable_reason()
 	local servers s general=
 	servers="$(uci -q get dhcp.@dnsmasq[0].server)"
 	for s in ${servers}; do case "${s}" in /*) ;; *) general="${general:+${general} }${s}" ;; esac; done
-	[ "${general}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "the general dnsmasq servers are not the filter alone ('${general}'): apply the DNS change first (abl-native-uci.sh apply, guarded)"; return 1; }
+	[ "${general}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "the general dnsmasq servers are not the filter alone ('${general}'): run adblock-lean-plus-update"; return 1; }
 	:
 }
 
-# The dnsmasq 'server' list goes back to the DoH proxies and dnsmasq restarts: used when the engine can not run although the
-# change was applied (no binary, option switched back to dnsmasq, ...). Tests replace this function.
-native_revert_upstreams()
+# 'disable' gave dnsmasq its own upstream servers back: a later start puts the filter between dnsmasq and the proxies again.
+# Where the change can not be applied, native_require says why. Names that stop resolving: the change is undone.
+native_dns_ensure()
 {
-	if sh "${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh" revert 2>&1 | grep -q reverted
-	then
-		log_msg -yellow "The dnsmasq upstream servers were put back; restarting dnsmasq."
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
-	else
-		log_msg -red "Could not put the dnsmasq upstream servers back: DNS may not work. Run: sh ${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh revert"
-	fi
+	local i=0 uci_sh="${ABL_LIB_DIR:-/usr/lib/adblock-lean}/abl-native-uci.sh"
+	[ "$(sh "${uci_sh}" status 2>/dev/null)" = applied ] && return 0
+	[ -x "${ABL_ENGINE_BIN}" ] && sh "${uci_sh}" apply >/dev/null 2>&1 || return 0
+	log_msg "Putting the DNS filter back between dnsmasq and the DoH proxies."
+	"${ABL_ENGINE_INIT}" enable >/dev/null 2>&1
+	"${ABL_ENGINE_INIT}" restart >/dev/null 2>&1
+	while [ ${i} -lt 20 ] && ! "${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" status >/dev/null 2>&1; do sleep 1; i=$((i+1)); done
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	i=0
+	while [ ${i} -lt 20 ]
+	do
+		nslookup openwrt.org 127.0.0.1 >/dev/null 2>&1 && return 0
+		sleep 1; i=$((i+1))
+	done
+	sh "${uci_sh}" revert >/dev/null 2>&1
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	"${ABL_ENGINE_INIT}" stop >/dev/null 2>&1
+	reg_fail "Names did not resolve through the DNS filter: dnsmasq is back on its own servers."
+	return 1
 }
 
-# Cached for one run. Logs the reason once when the option is native but the engine can not be used.
-native_active()
+# Fails with the reason when the filter can not be used.
+native_require()
 {
-	[ -n "${NATIVE_STATE}" ] && { [ "${NATIVE_STATE}" = 1 ]; return; }
-	# engine=dnsmasq while the DNS change is applied: the user switched back, so dnsmasq gets its upstreams back
-	[ "${engine:-dnsmasq}" = native ] || { NATIVE_STATE=0; [ -f "${ABL_ENGINE_UCI_SAVED}" ] && native_revert_upstreams; return 1; }
 	local why
-	if why="$(native_unusable_reason)"
-	then
-		NATIVE_STATE=1
-	else
-		NATIVE_STATE=0
-		log_msg -yellow "engine=native is not used: ${why}. Using the dnsmasq engine."
-		# dnsmasq must not be left pointing at a filter that is not going to run
-		[ -f "${ABL_ENGINE_UCI_SAVED}" ] && native_revert_upstreams
-	fi
-	[ "${NATIVE_STATE}" = 1 ]
+	why="$(native_unusable_reason)" && return 0
+	reg_fail "The DNS filter can not be used: ${why}."
+	return 1
 }
 
 # 1: set ID; prints the directory where this set's index lives (next to the persistent blockset when there is one)
@@ -132,9 +130,6 @@ native_gen_blockset()
 		printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
 	} | ${final_compr_or_cat_stdout} > "${out_f}"
 }
-
-# 1: set ID. True when the set is handled by the native engine in this run.
-native_set() { native_active; }
 
 # 1: set ID. Makes sure the filter runs on this set's index path: the file exists (an empty index when there is none yet:
 # dnsmasq forwards everything to the filter, so it has to run before the lists are downloaded), the pointer for the init script
@@ -234,6 +229,8 @@ native_health()
 {
 	local idx sum want="${1}-nat-${ABL_TEST_DOM_BASE}" status ns instance ns_ips port out
 	idx="$(native_index_path "${1}")" || return 1
+	# dnsmasq forwards to the filter alone (the test name below is NXDOMAIN from any server)
+	native_unusable_reason >/dev/null 2>&1 || return 1
 	sum="$("${ABL_ENGINE_BIN}" sum "${idx}")" || return 1
 	status="$("${ABL_ENGINE_BIN}" ctl "${ABL_ENGINE_SOCK}" status 2>/dev/null)" || return 1
 	case "${status}" in *"sha=${sum}"*) ;; *) return 1; esac
@@ -260,10 +257,9 @@ native_note_conf()
 native_conf_unchanged()
 {
 	local m old
-	native_active || return 1
 	get_params "${1}" install_path
 	get_md5 m "${install_path}" || return 1
-	read -r old < "${ABL_RUN_DIR}/native-conf-md5.${1}" 2>/dev/null || return 1
+	read -r old 2>/dev/null < "${ABL_RUN_DIR}/native-conf-md5.${1}" || return 1
 	[ -n "${m}" ] && [ "${old}" = "${m}" ]
 }
 

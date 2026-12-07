@@ -14,7 +14,7 @@ printf '#!/bin/sh\n[ "$1" = --version ] && echo abl-engine-test\n' > "${T}/bin/e
 run() { ABL_UCI_CONFDIR="${T}/conf" ABL_UCI_PRIV="${T}/priv" ABL_ENGINE_UPSTREAMS="${T}/ups" ABL_ENGINE_UCI_SAVED="${T}/saved" ABL_ENGINE_CS_SAVED="${T}/cs" ABL_ENGINE_BIN="${T}/bin/engine" sh "${S}" "${1}" 2>&1; }
 servers() { uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].server; }
 fresh() { # 1: servers (space separated), 2: noresolv
-	rm -rf "${T}/priv" "${T}/ups" "${T}/saved" "${T}/cs"
+	rm -rf "${T}/priv" "${T}/ups" "${T}/saved" "${T}/cs" "${T}/noresolv.saved" "${T}/forwarder.conf"
 	printf "config dnsmasq\n\toption noresolv '%s'\n\toption cachesize '1000'\n" "${2:-1}" > "${T}/conf/dhcp"
 	for s in ${1}; do printf "\tlist server '%s'\n" "${s}" >> "${T}/conf/dhcp"; done
 	printf "config dhcp 'lan'\n\toption interface 'lan'\n" >> "${T}/conf/dhcp"
@@ -60,9 +60,27 @@ check "  proxy back" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].server)" "127
 fresh "127.0.0.1#5053"; run apply >/dev/null; uci -c "${T}/conf" set dhcp.@dnsmasq[0].dnssec=1; uci -c "${T}/conf" set dhcp.@dnsmasq[0].cachesize=500; uci -c "${T}/conf" commit dhcp; rm -f "${T}/cs"
 run apply >/dev/null; check "dnssec refused also when applied" "$(uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].cachesize)" "500"
 # refusals: nothing changes
-fresh "127.0.0.1#5053" 0; out="$(run apply)"; check "refused without noresolv" "$(servers)|${out##*: }" "127.0.0.1#5053|resolvers of the ISP would bypass the filter"
-fresh "8.8.8.8"; run apply >/dev/null; check "refused: a non-loopback general server" "$(servers)" "8.8.8.8"
-fresh "/only.example/1.1.1.1"; run apply >/dev/null; check "refused: no general servers" "$(servers)" "/only.example/1.1.1.1"
+# without loopback proxies: the forwarder on 5300 asks what dnsmasq used before
+conf() { grep -E '^(server|no-resolv|resolv-file)' "${T}/forwarder.conf" | tr '\n' ' '; }
+nr() { uci -c "${T}/conf" -q get dhcp.@dnsmasq[0].noresolv; }
+rm -f "${T}/forwarder.conf"; fresh "" 0
+check "the internet connection's DNS: applied" "$(run apply)" "applied"
+check "  dnsmasq on the filter" "$(servers) $(nr)" "127.0.0.1#5359 1"
+check "  filter asks the forwarder" "$(cat "${T}/ups")" "127.0.0.1:5300"
+check "  forwarder reads the connection's resolv file" "$(conf)" "resolv-file=/tmp/resolv.conf.d/resolv.conf.auto "
+check "  revert" "$(run revert)" "reverted"
+check "  as before" "$(servers)|$(nr)|$([ -e "${T}/forwarder.conf" ] && echo left || echo gone)" "|0|gone"
+fresh "8.8.8.8"; run apply >/dev/null
+check "plain servers: the forwarder asks them" "$(conf)" "server=8.8.8.8 no-resolv "
+run revert >/dev/null; check "  back" "$(servers) $(nr)" "8.8.8.8 1"
+fresh "/only.example/1.1.1.1"; run apply >/dev/null; check "refused: noresolv and no general server" "$(servers)" "/only.example/1.1.1.1"
+fresh "127.0.0.1#5053"; run apply >/dev/null; check "loopback proxies: no forwarder" "$([ -e "${T}/forwarder.conf" ] && echo left || echo none)" "none"
+# from the forwarder to the proxies (an update which adds DoH): the original noresolv is kept for revert
+fresh "" 0; run apply >/dev/null; uci -c "${T}/conf" -q delete dhcp.@dnsmasq[0].server; uci -c "${T}/conf" add_list dhcp.@dnsmasq[0].server=127.0.0.1#5053; uci -c "${T}/conf" commit dhcp
+run apply >/dev/null; check "switch to the proxies: no forwarder, original noresolv kept" "$([ -e "${T}/forwarder.conf" ] && echo left || echo none) $(cat "${T}/noresolv.saved")" "none 0"
+# the filter's entry removed by hand: apply uses what was there before
+fresh "127.0.0.1#5053"; run apply >/dev/null; uci -c "${T}/conf" -q delete dhcp.@dnsmasq[0].server; uci -c "${T}/conf" commit dhcp
+check "apply after the entry was removed by hand" "$(run apply) $(cat "${T}/ups")" "applied 127.0.0.1:5053"
 fresh "127.0.0.1#5053"; printf "config https-dns-proxy 'config'\n\toption dnsmasq_config_update '*'\n" > "${T}/conf/https-dns-proxy"
 run apply >/dev/null; check "refused: https-dns-proxy rewrites the list" "$(servers)" "127.0.0.1#5053"
 fresh "127.0.0.1#5053"; printf "config https-dns-proxy 'config'\n\toption dnsmasq_config_update '-'\n" > "${T}/conf/https-dns-proxy"

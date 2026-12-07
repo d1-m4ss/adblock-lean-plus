@@ -15,6 +15,9 @@ ERR_F="${ABL_TMP_DIR}/process-errors"
 LIST_STATUS_F="${ABL_CFG_DIR}/list-status"
 # per-list figures of the last update which got installed, for the web interface after a reboot
 LIST_FIGURES_F="${ABL_CFG_DIR}/list-figures"
+# when the content of each downloaded list last changed: '<list id> <md5 of the processed list> <epoch>' (a list that stays
+# the same for months may be abandoned; the web interface says so)
+LIST_CHANGED_F="${ABL_CFG_DIR}/list-changed"
 
 ABL_TEST_DOM_BASE="adblocklean-test.totallybogus"
 
@@ -706,6 +709,39 @@ save_list_status()
 		mv -f "${LIST_STATUS_F}.tmp" "${LIST_STATUS_F}" ||
 		rm -f "${LIST_STATUS_F}.tmp"
 	rm -f "${new}"
+	save_list_changed "${1}"
+	:
+}
+
+# Updates ${LIST_CHANGED_F} from the lists processed now (downloaded ones only: a local list is the user's own). A list
+# whose content is the same as last time keeps its date. Lines of lists no longer in ${LIST_STATUS_F} go. The file is
+# written only when something changed; never fails the update.
+# 1: part indexes
+save_list_changed()
+{
+	local index print_id cnt part_file sum \
+		new="${ABL_TMP_DIR:?}/list-changed" old="${LIST_CHANGED_F:?}"
+	for index in ${1}
+	do
+		print_id='' cnt=''
+		job_get_params "${index}" print_id && [ -n "${print_id}" ] || continue
+		case "${print_id}" in /*) continue; esac
+		[ -f "${PROCESSED_PARTS_DIR}/${index}_stats" ] && read -r cnt _ < "${PROCESSED_PARTS_DIR}/${index}_stats"
+		is_uint "${cnt}" || continue
+		get_part_process_path part_file "${index}"
+		[ -f "${part_file}" ] || continue
+		sum="$(${PART_EXTR_OR_CAT_STDOUT:?} "${part_file}" | md5sum)" || continue
+		printf '%s %s\n' "${print_id}" "${sum%% *}"
+	done > "${new}"
+	[ -f "${old}" ] || old=/dev/null
+	${AWK_CMD:?} -v now="$(date +%s)" '
+		FILENAME == ARGV[1] { if ($1 == "list") keep[$7] = 1; next }
+		FILENAME == ARGV[2] { sum[$1] = $2; at[$1] = $3; ids[++n] = $1; next }
+		NF == 2 && length($2) == 32 && !($1 in seen) { seen[$1] = 1; print $1, $2, (($1 in sum) && sum[$1] == $2 ? at[$1] : now) }
+		END { for (i = 1; i <= n; i++) if (!(ids[i] in seen) && (ids[i] in keep)) { seen[ids[i]] = 1; print ids[i], sum[ids[i]], at[ids[i]] } }
+	' "${LIST_STATUS_F:?}" "${old}" "${new}" > "${new}.out" 2>/dev/null &&
+		{ cmp -s "${new}.out" "${old}" || { mv -f "${new}.out" "${LIST_CHANGED_F}.tmp" && mv -f "${LIST_CHANGED_F}.tmp" "${LIST_CHANGED_F}"; }; }
+	rm -f "${new}" "${new}.out" "${LIST_CHANGED_F}.tmp"
 	:
 }
 
@@ -1336,86 +1372,6 @@ gen_blocksets()
 # shellcheck disable=SC2329
 gen_blockset()
 {
-	# domains listed in ${adg_keep_f} ($important AdGuard block rules) are never removed
-	rm_allow_domains()
-	{
-		${AWK_CMD:?} 'FILENAME == ARGV[1] { if ($0 ~ /^\*\./) { allow_wild[substr($0,3)]; next }; allow[$0]; next }
-			FILENAME == ARGV[2] { keep[$0]; next }
-			($1 in keep) { print; next }
-			{ n=split($1,arr,"."); addr = arr[n]; for ( i=n-1; i>=1; i-- )
-			{ addr = arr[i] "." addr; if ( (i>1 && addr in allow_wild) || addr in allow ) next } } 1' \
-				"${merged_allow_f:?}" "${adg_keep_f:?}" -
-	}
-
-	# deduplication that also counts, for each block list, the entries no other list of the set has.
-	# input: '<domain> <part index>' lines (print_set_parts ... tag). Prints every domain once and writes
-	# '<part index> <count>' lines to ${proc_dir}/uniq_stats (no line for a list with none).
-	# All lines of a domain have the same key, and in the C locale ' ' sorts before every domain character, so they
-	# are adjacent.
-	# Domains are compared as strings ('$2 ""'): entries like '1.1' and '1.10' are equal as numbers.
-	# Output order: length ascending, then name descending. dnsmasq puts each domain at the head of its list and then
-	# sorts the list by length descending, then name; its qsort (musl) is fast on input already in that order, which
-	# shortens the DNS gap while dnsmasq loads a large blockset (on a GL-MT6000 with 1.66 M domains: ~2 s instead of
-	# ~9 s). The answers are the same in any order. Keyed by '<999 - length>', sorted in reverse.
-	dedup_count_uniq()
-	{
-		${AWK_CMD:?} '{ printf "%03d %s\n", 999 - length($1), $0 }' |
-		LC_ALL=C ${SORT_CMD:?} -r -u |
-		${AWK_CMD:?} -v F="${proc_dir:?}/uniq_stats" '
-			{ k = $2 "" }
-			k != d { if (n == 1) u[i]++; if (NR > 1) print d; d = k; n = 0 }
-			{ n++; i = $3 }
-			END { if (NR) { if (n == 1) u[i]++; print d }; for (j in u) print j, u[j] > F }'
-	}
-
-	whitelist_filter()
-	{
-		# only print subdomains of allowlist domains
-		${AWK_CMD:?} 'NR==FNR { if ($0 !~ /^\*/) { allow[$0] }; next } { n=split($1,arr,"."); addr = arr[n];
-			for ( i=n-1; i>1; i-- ) { addr = arr[i] "." addr; if ( addr in allow ) { print $1; next } } }' "${merged_allow_f:?}" -
-	}
-
-	# convert to dnsmasq format and pack 4 input lines into 1 output line
-	# intput from STDIN, output to STDOUT
-	# 1 - block|allow
-	pack_entries_sed()
-	{
-		case "$1" in
-			block)
-				# packs 4 domains in one 'local=/.../' line
-				${SED_CMD:?} "/^$/d;s~^.*$~local=/&/~;\$!{n;a /${_NL_}};\$!{n;a /${_NL_}};\$!{n; a /${_NL_}};a @" ;;
-			allow)
-				# packs 4 domains in one 'server=/.../#'' line
-				{ cat; printf '\n'; } | ${SED_CMD:?} '/^$/d;$!N;$!N;$!N;s~\n~/~g;s~^~server=/~;s~/*$~/#@~' ;;
-			*) printf ''; return 1
-		esac | tr -d '\n' | tr "@" '\n'
-	}
-
-	# convert to dnsmasq format and pack input lines into 1024 characters-long lines
-	# intput from STDIN, output to STDOUT
-	# 1 - block|allow
-	pack_entries_awk()
-	{
-		local entry_type len_lim=1024 allow_char
-		case "$1" in
-			block) entry_type=local ;;
-			allow) entry_type=server allow_char="#" ;;
-		esac
-
-		len_lim=$((len_lim-${#entry_type}-${#allow_char}-2))
-		${AWK_CMD:?} -v ORS="" -v M="${len_lim}" -v A="${allow_char}" -v T="${entry_type}" '
-			BEGIN {al=0; r=0; s=""}
-			NF {
-				r=r+1
-				if (r==1) {print T "=/"}
-				l=length($0)
-				n=al+1+l
-				if (n<=M) {al=n; print $0 "/"; next}
-				else {print A "\n" T "=/" $0 "/"; al=l+1}
-			}
-			END {print A "\n"}'
-	}
-
 	rm_indexed_part()
 	{
 		local index part_file index_refs
@@ -1430,7 +1386,7 @@ gen_blockset()
 		done
 	}
 
-	# 1 - part indexes, 2 - (optional) 'tag': append ' <part index>' to every entry, for dedup_count_uniq()
+	# 1 - part indexes, 2 - (optional) 'tag': append ' <part index>' to every entry
 	print_set_parts()
 	{
 		local index index_refs part_file rv \
@@ -1458,10 +1414,7 @@ gen_blockset()
 		max_set_size \
 		errors \
 		dedup_cmd_or_cat="${CAT_CMD:?}" \
-		block_dedup_or_cat="${CAT_CMD:?}" \
 		block_parts_tag='' \
-		allow_filter_or_cat="${CAT_CMD:?}" \
-		pack_cmd="pack_entries_sed" \
 		final_compr_or_cat_stdout \
 		use_allowlist use_ipv4_blocklist \
 		merged_allow_f \
@@ -1497,17 +1450,11 @@ gen_blockset()
 		*) assert_set "F_${me}" INTERM_COMPR_EXT || return 1
 	esac
 
-	local max_size_b=$((max_set_size*1024))
 	[ "${deduplication}" = 1 ] &&
 	{
 		dedup_cmd_or_cat="${SORT_CMD} -u -"
-		block_dedup_or_cat=dedup_count_uniq
 		block_parts_tag=tag
 	}
-
-	case "${AWK_CMD:?}" in
-		*gawk) pack_cmd="pack_entries_awk"
-	esac
 
 	# shellcheck disable=SC2034
 	# Process results
@@ -1631,114 +1578,29 @@ gen_blockset()
 	done
 
 	case "${use_allowlist}" in
-		1) reg_msg "Will remove any (sub)domain matches present in the allowlist from the blockset and append corresponding server entries to the blockset." ;;
+		1) reg_msg "Will remove any (sub)domain matches present in the allowlist from the blockset." ;;
 		*) reg_msg "Not using any allowlist for blockset processing."
 	esac
 
 	reg_msg "Sorting and merging blockset parts into a single blockset file."
 
-	case "${whitelist_mode}" in
-	1)
-		# only print subdomains of allowlist domains
+	# whitelist-only mode: the test domains are allowed
+	[ "${whitelist_mode}" = 1 ] &&
+	{
 		use_allowlist=1
 		printf '%s\n' ${test_domains} >> "${merged_allow_f}"
-		allow_filter_or_cat=whitelist_filter ;;
-	*)
-		[ "${use_allowlist}" = 1 ] &&
-		# remove allowlist domains from blockset
-		allow_filter_or_cat=rm_allow_domains
-	esac
+	}
 
-
-	# Native engine: the index replaces the sorted/packed dnsmasq text; out_f becomes a small dnsmasq file
-	if native_active
-	then
-		native_gen_blockset 2>"${ERR_F}" ||
-			{
-				reg_fail "Failed to build the index for the native engine."
-				errors="$(cat "${ERR_F}" 2>/dev/null | ${SED_CMD} '/^$/d')"
-				rm -f "${out_f}" "${ERR_F}"
-				[ -n "${errors}" ] && log_msg "STDERR output:${_NL_}${errors}"
-				return 1
-			}
-		rm -f "${ERR_F}" "${merged_allow_f}"
-	else
-	# Blockset generation pipeline
-	{
+	# the block entries go into the filter's index; out_f is the tiny dnsmasq file
+	native_gen_blockset 2>"${ERR_F}" ||
 		{
-			# print allowlist parts. Before the block entries: 'server=/x/#' lines go to the same dnsmasq list, and
-			# the block entries keep their order at its sorted end only if they come after them
-			if [ "${use_allowlist}" = 1 ]
-			then
-				# optional deduplication
-				${dedup_cmd_or_cat} < "${merged_allow_f}" |
-				tee >(wc -w > "${proc_dir}/allow_stats") |
-				# pack entries in 1024 characters long lines
-				${pack_cmd} allow || exit 1
-			fi
-
-			# print blockset parts
-			print_set_parts "${block_indexes}" ${block_parts_tag} |
-			# optional deduplication (with the count of entries only one list has)
-			${block_dedup_or_cat} |
-
-			# Optionally remove allow domains or enforce whitelist-only mode
-			${allow_filter_or_cat} |
-
-			# count entries
-			tee >(wc -w > "${proc_dir}/block_stats") |
-
-			# pack entries in 1024 characters long lines
-			${pack_cmd} block || exit 1
-
-			# print ipv4 blockset parts
-			if [ -n "${use_ipv4_blocklist}" ]
-			then
-				print_set_parts "${ipv4_block_indexes}" |
-				# optional deduplication
-				${dedup_cmd_or_cat} |
-				tee >(wc -w > "${proc_dir}/ipv4_block_stats") |
-				# add prefix
-				${SED_CMD} 's/^/bogus-nxdomain=/' || exit 1
-			fi
-
-			# add the optional whitelist entry
-			if [ "${whitelist_mode}" = 1 ]
-			then
-				# add block-everything entry: local=/*a/*b/*c/.../*z/
-				printf 'local=/'
-				${AWK_CMD} 'BEGIN{for (i=97; i<=122; i++) printf("*%c/",i);exit}' || exit 1
-				printf '\n'
-			fi
-
-			# add the test domain, keyed on the blockset ID
-			printf '%s\n' "address=/${set_id}-${ABL_TEST_DOM_BASE}/#"
-		} |
-
-		# limit size
-		{ head -c "${max_size_b}"; read -rn1 -d '' && { touch "${proc_dir}/abl-too-big.tmp"; cat 1>/dev/null; } || true; } |
-
-		# compress or cat
-		${final_compr_or_cat_stdout} > "${out_f}"
-	} 2>"${ERR_F}" ||
-		{
-			reg_fail "Failed to merge blockset parts into output file '${out_f}'."
+			reg_fail "Failed to build the block index."
 			errors="$(cat "${ERR_F}" 2>/dev/null | ${SED_CMD} '/^$/d')"
 			rm -f "${out_f}" "${ERR_F}"
 			[ -n "${errors}" ] && log_msg "STDERR output:${_NL_}${errors}"
 			return 1
 		}
-
 	rm -f "${ERR_F}" "${merged_allow_f}"
-	fi # native_active
-
-	if [ -f "${proc_dir}/abl-too-big.tmp" ]
-	then
-		rm -f "${out_f}"
-		reg_fail -fb "${set_id}" "Final uncompressed blockset file size{} exceeded ${max_set_size} kiB set in max_blockset_size_KB config option!"
-		log_msg "Consider either increasing this value in the config or changing the blockset URLs."
-		return 1
-	fi
 
 	# for the web interface after a reboot, when the log of this update is gone
 	note_list_figures "${block_indexes} ${ipv4_block_indexes} ${allow_indexes}" \

@@ -48,9 +48,8 @@ uci() {
 		"-q get dhcp.@dnsmasq[0].server") echo "${UCI_SERVER}" ;;
 	esac
 }
-why() { engine="${1:-native}" native_unusable_reason 2>&1; echo "rv=${?}"; }
+why() { native_unusable_reason 2>&1; echo "rv=${?}"; }
 check "all conditions met" "$(why)" "rv=0"
-check "engine option dnsmasq" "$(why dnsmasq | tail -n1)" "rv=1"
 printf '#!/bin/sh\ncase "$1" in --version) echo old ;; --api) echo 1 ;; esac\n' > "${T}/oldbin"; chmod +x "${T}/oldbin"
 ABL_ENGINE_BIN="${T}/oldbin"; check "binary too old (API 1)" "$(why | tail -n1)" "rv=1"
 ABL_ENGINE_BIN="${T}/nonexistent"
@@ -64,17 +63,9 @@ UCI_UPDATE=; check "https-dns-proxy absent is fine" "$(why | tail -n1)" "rv=0"; 
 UCI_SERVER="127.0.0.1#5053 127.0.0.1#5054"; check "doh servers still listed (not applied)" "$(why | tail -n1)" "rv=1"
 UCI_SERVER="/lan.example/10.0.0.1 127.0.0.1#5359"; check "domain servers beside the filter are fine" "$(why | tail -n1)" "rv=0"
 UCI_SERVER="127.0.0.1#5359 8.8.8.8"; check "filter plus another server" "$(why | tail -n1)" "rv=1"; UCI_SERVER="127.0.0.1#5359"
-NATIVE_STATE= engine=dnsmasq; native_active; check "native_active off for dnsmasq" "${?}" "1"
-NATIVE_STATE= engine=native; native_active; check "native_active on" "${?}" "0"
-NATIVE_STATE=1
-# applied but not usable: the upstreams go back (the function is replaced here)
-REVERTED=0; native_revert_upstreams() { REVERTED=1; }
-ABL_ENGINE_UCI_SAVED="${T}/saved"; : > "${ABL_ENGINE_UCI_SAVED}"
-NATIVE_STATE= engine=dnsmasq; native_active; check "applied + engine=dnsmasq: reverted" "${REVERTED}" "1"; REVERTED=0
-NATIVE_STATE= engine=native UCI_NORESOLV=0; native_active; check "applied + not usable: reverted" "${REVERTED}" "1"
-REVERTED=0; rm -f "${ABL_ENGINE_UCI_SAVED}"; UCI_NORESOLV=1
-NATIVE_STATE= engine=native UCI_NORESOLV=0; native_active; check "not applied + not usable: nothing to revert" "${REVERTED}" "0"
-UCI_NORESOLV=1; NATIVE_STATE=1
+reg_fail() { echo "$*"; }
+native_require >/dev/null; check "native_require: usable" "${?}" "0"
+UCI_NORESOLV=0; has="$(native_require)"; check "native_require: fails with the reason" "${?} $(echo "${has}" | grep -c noresolv)" "1 1"; UCI_NORESOLV=1
 
 # ---- 2. native_gen_blockset: index instead of the dnsmasq text
 mkdir -p "${T}/parts" "${T}/proc"
@@ -197,7 +188,6 @@ get_md5() { eval "${1}=\"\$(md5sum \"\${2}\" | cut -d' ' -f1)\""; }
 native_conf_unchanged 01; check "no note yet: changed" "${?}" "1"
 native_note_conf 01; native_conf_unchanged 01; check "same file after a successful update: unchanged" "${?}" "0"
 printf 'address=/y/#\n' > "${T}/inst.conf"; native_conf_unchanged 01; check "another file: changed" "${?}" "1"
-NATIVE_STATE=0; native_note_conf 01; native_conf_unchanged 01; check "engine not active: changed" "${?}" "1"; NATIVE_STATE=1
 
 [ "${fails}" = 0 ] && echo "PASS ${n}/${n}" || echo "FAIL ${fails}/${n}"
 [ "${fails}" = 0 ]

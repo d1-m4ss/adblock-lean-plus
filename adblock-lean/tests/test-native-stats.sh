@@ -1,6 +1,6 @@
 #!/bin/sh
-# Tests that abl-stats.sh hands the statistics to the native filter while the engine's DNS change is applied: summary, page
-# and status are the filter's answers, on/off set the mode file and restart the filter, no collector or dnsmasq log is touched.
+# Tests that abl-stats.sh hands the statistics to the DNS filter: summary, page
+# and status are the filter's answers, on/off set the mode file and restart the filter.
 # Needs a binary: ABL_ENGINE_BIN=<path> (skipped without it). Runs in a temporary directory.
 # Prints one line per failed check and 'PASS n/n' or 'FAIL k/n' at the end; exit code 0 only on PASS.
 B="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,8 +33,8 @@ I
 chmod +x "${T}/init"
 st() { ABL_CFG_DIR="${T}/cfg" ABL_ENGINE_BIN="${BIN}" ABL_ENGINE_SOCK="${T}/run/ctl.sock" ABL_ENGINE_INIT="${T}/init" sh "${S}" "$@" 2>&1; }
 
-# not applied (no saved upstream list): the ordinary collector code answers; nothing of the engine is used
-out="$(st status)"; has "not applied: ordinary status" "${out}" "loaded="; has "ordinary status has no engine key" "$(echo "${out}" | grep -c '^sha=')" "0"
+# not set up (no saved upstream list): switching on is refused
+has "not set up: on refused" "$(st on log)" "not set up"
 
 printf '127.0.0.1#5053\n' > "${T}/cfg/uci-servers.saved"   # applied
 out="$(st on log)"; check "on log" "${out}" "statistics on (log)"
@@ -54,6 +54,5 @@ out="$(st on loud)"; has "bad mode refused" "${out}" "mode must be counts or log
 out="$(st off)"; check "off" "${out}" "statistics off"
 check "mode file removed" "$([ -e "${T}/cfg/stats" ] && echo left || echo gone)" "gone"
 has "status after off" "$(st status)" "mode=off"
-check "collector commands do nothing" "$(st run; st boot; st unload; echo done)" "done"
 [ "${fails}" = 0 ] && echo "PASS ${n}/${n}" || echo "FAIL ${fails}/${n}"
 [ "${fails}" = 0 ]
