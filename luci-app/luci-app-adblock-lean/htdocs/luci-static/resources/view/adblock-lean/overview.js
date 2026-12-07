@@ -18,6 +18,8 @@ var callSetSubs = rpc.declare({ object: 'luci.adblock-lean', method: 'set_subscr
 var callCatalog = rpc.declare({ object: 'luci.adblock-lean', method: 'get_catalog', expect: { '': {} } });
 var callGetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'get_doh_block', expect: { '': {} } });
 var callSetDoh = rpc.declare({ object: 'luci.adblock-lean', method: 'set_doh_block', params: [ 'enable' ], expect: { '': {} } });
+var callGetEnc = rpc.declare({ object: 'luci.adblock-lean', method: 'get_encrypted_dns', expect: { '': {} } });
+var callSetEnc = rpc.declare({ object: 'luci.adblock-lean', method: 'set_encrypted_dns', params: [ 'enable' ], expect: { '': {} } });
 var callSetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'set_stats', params: [ 'mode' ], expect: { '': {} } });
 var callGetStats = rpc.declare({ object: 'luci.adblock-lean', method: 'get_stats', filter: function(r) { liststatus.setTz(r && r.tz_offset, r && r.tz_name); return r; }, expect: { '': {} } });
 var callGetLocal = rpc.declare({ object: 'luci.adblock-lean', method: 'get_local', params: [ 'kind' ], expect: { '': {} } });
@@ -155,9 +157,11 @@ function row(label, value) {
 return view.extend({
 	load: function() {
 		var self = this;
-		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}), L.resolveDefault(callGetStats(), {}) ]).then(function(r) {
+		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}), L.resolveDefault(callGetStats(), {}),
+			L.resolveDefault(callGetEnc(), {}) ]).then(function(r) {
 			self.doh = r[1];
 			self.stats = r[2];
+			self.enc = r[3];
 			return r[0];
 		});
 	},
@@ -179,6 +183,43 @@ return view.extend({
 			// hidden like on the statistics page (its checkbox, kept in this browser)
 			upShown() ? row(_('Upstream answer time'), [ document.createTextNode(avg != null ? _('%d ms (mean of the DoH/DNS servers)').format(avg) : _('not measured yet')) ]) : ''
 		]);
+	},
+
+	// the switch "encrypted DNS": the router itself asks its DNS servers over HTTPS (https-dns-proxy)
+	renderEnc: function(d) {
+		if (!d || !d.available)
+			return E('p', { 'class': 'cbi-value-description' }, _('Not available.'));
+		var on = d.state === 'on';
+		var box = liststatus.switchBox({ 'id': 'abl-enc', 'checked': on ? '' : null, 'disabled': d.running ? '' : null,
+			'change': L.bind(this.handleEnc, this) });
+		return E('div', {}, [
+			E('label', { 'style': 'display:flex;gap:.6em;align-items:center' }, [ box,
+				d.running ? E('span', { 'class': 'spinning' }, [ E('strong', {}, _('Working…')), ' ',
+					E('span', { 'style': 'opacity:.75' }, document.createTextNode(lastStep(d.log) || _('this takes about a minute'))) ])
+					: E('strong', {}, on ? _('ON') : _('OFF')) ]),
+			d.log ? E('pre', { 'style': 'white-space:pre-wrap;margin-top:.5em' }, document.createTextNode(d.log)) : ''
+		]);
+	},
+
+	handleEnc: function(ev) {
+		var self = this, box = ev.target, enable = box.checked;
+		if (!confirm(enable
+			? _('Turn encrypted DNS on? The package https-dns-proxy is installed if needed; the router then asks Cloudflare, AdGuard (unfiltered) and Quad9 over HTTPS. DNS stops for a few seconds.')
+			: _('Turn encrypted DNS off? The router then asks the DNS servers of the internet connection without encryption. DNS stops for a few seconds.'))) {
+			box.checked = !enable;
+			return;
+		}
+		box.disabled = true;
+		this.encBusy = true;
+		var done = function() { self.encBusy = false; self.encShown = null; return self.refresh(); };
+		return callSetEnc(enable ? 1 : 0).then(function(r) {
+			if (!r.ok)
+				note(r.error || _('Action failed'), 'error');
+			return done();
+		}).catch(function(e) {
+			note(e.message, 'error');
+			return done();
+		});
 	},
 
 	// the switch "block encrypted DNS bypass": the list hagezi:doh and a firewall rule for port 853
@@ -730,9 +771,14 @@ return view.extend({
 
 	refresh: function() {
 		var self = this;
-		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}) ]).then(function(r) {
+		return Promise.all([ callStatus(), L.resolveDefault(callGetDoh(), {}), L.resolveDefault(callGetEnc(), {}) ]).then(function(r) {
 			var st = r[0];
 			self.status = st;
+			var enc = JSON.stringify(r[2]);
+			if (enc !== self.encShown && !self.encBusy) {
+				self.encShown = enc;
+				dom.content(document.getElementById('abl-enc-section'), self.renderEnc(r[2]));
+			}
 			// rebuild only on a change: a rebuild under the pointer would swallow the click on the switch
 			var doh = JSON.stringify(r[1]);
 			if (doh !== self.dohShown && !self.dohBusy) {
@@ -771,6 +817,12 @@ return view.extend({
 				E('div', { 'id': 'abl-status' }, this.renderStatus(st)),
 				E('div', { 'id': 'abl-stats-line' }, this.renderStatsLine(this.stats)),
 				E('div', { 'id': 'abl-buttons', 'style': 'margin-top:1em' }, this.renderButtons(st))
+			]),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Encrypted DNS (DoH)')),
+				E('p', { 'class': 'cbi-value-description' },
+					_('The router sends its own DNS queries over HTTPS, so the internet provider does not see them.')),
+				E('div', { 'id': 'abl-enc-section' }, this.renderEnc(this.enc))
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Block encrypted DNS bypass')),

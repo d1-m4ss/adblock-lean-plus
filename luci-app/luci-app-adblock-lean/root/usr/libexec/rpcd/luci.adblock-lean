@@ -1,3 +1,4 @@
+	! enc_running || { reply_fail "the encrypted DNS switch is working, try again when it has finished"; return; }
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Modified in adblock-lean-plus (2026-11): see FORK-NOTES.md for the changes against upstream.
@@ -34,6 +35,10 @@ CACHE_DIR=/var/run/luci-adblock-lean
 DOH_SCRIPT=/usr/lib/adblock-lean/abl-doh-block.sh
 DOH_LOG=/tmp/abl-doh-block.log
 DOH_LOCK=/tmp/abl-pid-doh.lock
+# the "Encrypted DNS" switch
+PKG_SCRIPT=/usr/lib/adblock-lean/abl-pkg.sh
+ENC_LOG=/tmp/abl-encdns.log
+ENC_LOCK=/tmp/abl-pid-encdns.lock
 # statistics and query log (optional); its switch runs detached, its pid in STATS_LOCK
 STATS_SCRIPT=/usr/lib/adblock-lean/abl-stats.sh
 STATS_LOG=/tmp/abl-stats-switch.log
@@ -144,8 +149,8 @@ run_state() {
 	echo stopped
 }
 
-# busy: adblock-lean runs an action, or the DoH switch is changing the same settings
-is_busy() { doh_running && return 0; case "$(run_state)" in busy:*) return 0 ;; esac; return 1; }
+# busy: adblock-lean runs an action, or one of the two switches is changing the same settings
+is_busy() { { doh_running || enc_running; } && return 0; case "$(run_state)" in busy:*) return 0 ;; esac; return 1; }
 
 # entries in the active blockset: CNT from the metadata, else counted once and cached by path+mtime
 entries_count() {
@@ -352,6 +357,48 @@ json_list_status() {
 }
 
 # whether the newest update got its blockset installed; nothing before the first update
+enc_running() {
+	local pid
+	pid=$(cat "$ENC_LOCK/pid" 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+m_get_encrypted_dns() {
+	local out
+	json_init
+	if [ -f "$PKG_SCRIPT" ] && out=$(sh "$PKG_SCRIPT" doh-status 2>/dev/null); then
+		json_add_boolean available 1
+		json_add_boolean installed "$(printf '%s\n' "$out" | sed -n 's/^installed=//p')"
+		json_add_string state "$(printf '%s\n' "$out" | sed -n 's/^state=//p')"
+	else
+		json_add_boolean available 0
+	fi
+	json_add_boolean running "$(enc_running && echo 1 || echo 0)"
+	json_add_string log "$(tail -n 8 "$ENC_LOG" 2>/dev/null)"
+	json_dump
+}
+
+m_set_encrypted_dns() {
+	local enable action
+	read -r input
+	json_load "$input"
+	json_get_var enable enable
+	case "$enable" in
+		1) action=doh-on ;;
+		0) action=doh-off ;;
+		*) reply_fail "enable must be 0 or 1"; return ;;
+	esac
+	[ -f "$PKG_SCRIPT" ] || { reply_fail "the switch is not installed"; return; }
+	! is_busy || { reply_fail "adblock-lean is busy, try again when it has finished"; return; }
+	# it installs a package and restarts DNS: detach and let the page poll
+	( setsid sh "$PKG_SCRIPT" "$action" </dev/null >"$ENC_LOG" 2>&1 & )
+	local i=0
+	while [ ! -s "$ENC_LOCK/pid" ] && [ "$i" -lt 2 ]; do sleep 1; i=$((i + 1)); done
+	json_init
+	json_add_boolean ok 1
+	json_dump
+}
+
 json_run_status() {
 	local tag='' at='' good=''
 	[ -f "$LIST_STATUS" ] && read -r tag at good < "$LIST_STATUS"
@@ -991,6 +1038,8 @@ case "$1" in
 		json_add_object get_catalog; json_close_object
 		json_add_object get_doh_block; json_close_object
 		json_add_object set_doh_block; json_add_int enable 0; json_close_object
+		json_add_object get_encrypted_dns; json_close_object
+		json_add_object set_encrypted_dns; json_add_int enable 0; json_close_object
 		json_add_object get_stats; json_close_object
 		json_add_object get_querylog; json_add_string filter str; json_add_int page 0; json_add_string search str; json_add_int window 0; json_close_object
 		json_add_object set_stats; json_add_string mode str; json_close_object
@@ -1011,6 +1060,8 @@ case "$1" in
 			get_catalog) m_get_catalog ;;
 			get_doh_block) m_get_doh_block ;;
 			set_doh_block) m_set_doh_block ;;
+			get_encrypted_dns) m_get_encrypted_dns ;;
+			set_encrypted_dns) m_set_encrypted_dns ;;
 			get_stats) m_get_stats ;;
 			get_querylog) m_get_querylog ;;
 			set_stats) m_set_stats ;;

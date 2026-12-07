@@ -3,12 +3,12 @@
 		"description": "Grant access to adblock-lean-plus",
 		"read": {
 			"ubus": {
-				"luci.adblock-lean": [ "status", "check", "log", "get_subscriptions", "get_local", "get_catalog", "get_doh_block", "get_stats", "get_querylog" ]
+				"luci.adblock-lean": [ "status", "check", "log", "get_subscriptions", "get_local", "get_catalog", "get_doh_block", "get_encrypted_dns", "get_stats", "get_querylog" ]
 			}
 		},
 		"write": {
 			"ubus": {
-				"luci.adblock-lean": [ "action", "set_subscriptions", "set_local", "set_schedule", "detect_format", "set_doh_block", "set_stats" ]
+				"luci.adblock-lean": [ "action", "set_subscriptions", "set_local", "set_schedule", "detect_format", "set_doh_block", "set_encrypted_dns", "set_stats" ]
 			}
 		}
 	}
