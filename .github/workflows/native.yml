@@ -49,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        openwrt: ['25.12.6', '24.10.8']
+        openwrt: ['25.12.6']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build the x86_64 engine (static, runs in the OpenWrt rootfs)
@@ -81,3 +81,38 @@ jobs:
           gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 ||
             gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --notes "adblock-lean-plus ${GITHUB_REF_NAME}"
           gh release upload "${GITHUB_REF_NAME}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+
+  feed:
+    name: publish the apk feed (GitHub Pages)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, shell, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: abl-engine
+          path: dist
+      - name: Build and sign the packages
+        env:
+          APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
+        run: |
+          [ -n "$APK_SIGN_KEY" ] || { echo "the secret APK_SIGN_KEY is not set"; exit 1; }
+          [ "v$(sed -n 's/^ABL_VERSION=//p' adblock-lean/adblock-lean)" = "$GITHUB_REF_NAME" ] || { echo "tag and ABL_VERSION differ"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/key" site
+          trap 'rm -rf "$RUNNER_TEMP/key"' EXIT
+          printf '%s\n' "$APK_SIGN_KEY" > "$RUNNER_TEMP/key/key.pem"
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/eng:ro" -v "$RUNNER_TEMP/key:/key:ro" -v "$PWD/site:/out" \
+            alpine:3.25 sh /src/tools/build-feed.sh /eng/abl-engine-aarch64-musl /key/key.pem /out
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
