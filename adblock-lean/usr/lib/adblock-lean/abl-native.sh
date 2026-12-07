@@ -32,7 +32,7 @@ native_unusable_reason()
 	local servers s general=
 	servers="$(uci -q get dhcp.@dnsmasq[0].server)"
 	for s in ${servers}; do case "${s}" in /*) ;; *) general="${general:+${general} }${s}" ;; esac; done
-	[ "${general}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "the general dnsmasq servers are not the filter alone ('${general}'): run adblock-lean-plus-update"; return 1; }
+	[ "${general}" = "127.0.0.1#${ABL_ENGINE_PORT}" ] || { echo "the general dnsmasq servers are not the filter alone ('${general}'): run /etc/init.d/adblock-lean start"; return 1; }
 	:
 }
 

@@ -40,7 +40,7 @@ restart_filter() { # 1: previous content of the mode file ('' for none)
 on() {
 	local was
 	case "$1" in counts|log) ;; *) die "mode must be counts or log" ;; esac
-	[ -f "${CFG_DIR}/uci-servers.saved" ] || die "the DNS filter is not set up: run adblock-lean-plus-update"
+	[ -f "${CFG_DIR}/uci-servers.saved" ] || die "the DNS filter is not set up: run /etc/init.d/adblock-lean start"
 	lock
 	was="$(cat "${MODE_FILE}" 2>/dev/null)"
 	mkdir -p "${CFG_DIR}" && echo "mode=$1" > "${MODE_FILE}" || die "can not write ${MODE_FILE}"

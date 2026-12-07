@@ -963,8 +963,9 @@ mk_upgrade_keep_file()
 			"${ABL_CFG_DIR:?}/noresolv.saved" \
 			"${ABL_CFG_DIR:?}/forwarder.conf" \
 			"${ABL_CFG_DIR:?}/ntp-exceptions-added-by-installer" \
-			"/usr/sbin/adblock-lean-plus-update" \
-			"/usr/sbin/adblock-lean-plus-uninstall" \
+			"/usr/share/adblock-lean/" \
+			"/etc/apk/keys/adblock-lean-plus.pem" \
+			"/etc/apk/repositories.d/customfeeds.list" \
 			"/etc/rc.d/S${START}adblock-lean" \
 			"/etc/rc.d/K${STOP}adblock-lean" \
 			"${ABL_HOTPLUG_PATH_ENABLED:?}" \
@@ -1028,7 +1029,7 @@ mk_early_boot_script()
 			changed=1
 			logger -t adblock-lean-early -p user.warn "https-dns-proxy is not installed: removed its servers${removed}" \
 				"from dnsmasq '${sec}', which now uses the DNS servers of the internet connection. To get DoH back," \
-				"run adblock-lean-plus-update."
+				"turn on Encrypted DNS on the Overview page."
 		done
 		[ -z "${changed}" ] || uci commit dhcp
 	)
