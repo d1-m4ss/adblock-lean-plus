@@ -2,7 +2,7 @@
 # shellcheck source=/dev/null
 # shellcheck disable=SC3043,SC2018,SC3020,SC1090,SC3045,SC2155,SC2015,SC3057,SC3044,SC2016,SC3003,SC3060,SC3040,SC3028
 
-ABL_VERSION=2026.12.07.4
+ABL_VERSION=2026.12.07.5
 # Modified in adblock-lean-plus (2026-11): see FORK-NOTES.md for the changes against upstream.
 # Local fork: 'local-fork' disables the upstream update check, and 'update' refuses to run
 # (it would replace the fork with the upstream version).
