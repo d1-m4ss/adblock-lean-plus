@@ -1,4 +1,3 @@
-	! enc_running || { reply_fail "the encrypted DNS switch is working, try again when it has finished"; return; }
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Modified in adblock-lean-plus (2026-11): see FORK-NOTES.md for the changes against upstream.
@@ -356,7 +355,6 @@ json_list_status() {
 	json_close_array
 }
 
-# whether the newest update got its blockset installed; nothing before the first update
 enc_running() {
 	local pid
 	pid=$(cat "$ENC_LOCK/pid" 2>/dev/null)
@@ -399,6 +397,7 @@ m_set_encrypted_dns() {
 	json_dump
 }
 
+# whether the newest update got its blockset installed; nothing before the first update
 json_run_status() {
 	local tag='' at='' good=''
 	[ -f "$LIST_STATUS" ] && read -r tag at good < "$LIST_STATUS"
@@ -742,6 +741,7 @@ m_action() {
 		*) reply_fail "unknown action"; return ;;
 	esac
 	! doh_running || { reply_fail "the DoH blocking switch is working, try again when it has finished"; return; }
+	! enc_running || { reply_fail "the encrypted DNS switch is working, try again when it has finished"; return; }
 	state=$(run_state)
 	case "$state" in busy:*) reply_fail "adblock-lean is busy: ${state#busy:}"; return ;; esac
 	case "$name,$state" in
