@@ -201,7 +201,7 @@ return view.extend({
 			E('h2', {}, _('Adblock-lean-plus: subscriptions')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('p', { 'class': 'cbi-value-description' },
-					_('Tick to use a list, untick to switch it off without deleting it. Changes take effect on the next list update (Save & Apply runs it now). More lists means more memory for dnsmasq. The format of a URL is guessed when you add it; check it before saving.')),
+					_('Switch a list off to stop using it without deleting it. Changes take effect on the next list update (Save & Apply runs it now). More lists means more memory. The format of a URL is guessed when you add it; check it before saving.')),
 				E('table', { 'class': 'table' }, [
 					E('thead', {}, E('tr', { 'class': 'tr table-titles' }, [
 						E('th', { 'class': 'th' }, _('On')),

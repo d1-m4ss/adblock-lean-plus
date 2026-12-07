@@ -2,41 +2,53 @@
 
 **Network-wide ad and tracker blocking for OpenWrt routers: small, fast, managed from LuCI.**
 
-[adblock-lean](https://github.com/lynxthecat/adblock-lean) + dnsmasq do the blocking, a LuCI app manages the lists,
-and `https-dns-proxy` encrypts the upstream DNS. A light replacement for AdGuard Home on a router.
+Every device in your home network (phones, TVs, consoles, laptops) gets ads, trackers and malware domains blocked at
+the router, with no app on the device. Upstream DNS is encrypted (DoH). A light replacement for AdGuard Home on a router,
+built on [adblock-lean](https://github.com/lynxthecat/adblock-lean) and dnsmasq.
 
-[💡 Why](#-why-this-fork) · [📊 Measurements](#-measurements) · [📸 Screenshots](#-screenshots) ·
-[🚀 Install](#install) · [🔄 Update](#update) · [🗑️ Uninstall](#uninstall) ·
-[🔁 From AdGuard Home](#-if-you-already-run-adguard-home) · [🔧 Details](#-how-it-works) · [🙏 Thanks](#-thanks)
+[✨ Features](#-features) · [📊 Numbers](#-numbers) · [📸 Screenshots](#-screenshots) · [🚀 Install](#install) ·
+[🔄 Update](#update) · [🗑️ Uninstall](#uninstall) · [🔁 From AdGuard Home](#-if-you-already-run-adguard-home) ·
+[🔧 Details](#-how-it-works) · [🙏 Thanks](#-thanks)
 
 ![How an update works: the lists are downloaded, converted, sorted with duplicates dropped, tested and loaded into dnsmasq; RAM goes up during the update and back to the size of the new set](docs/how-it-works.gif)
 
-## 💡 Why this fork
+## ✨ Features
 
-AdGuard Home does the job on a router, but it is heavy: on our 1 GB test router version 1.0.0 took 162–244 MB of
-RAM (0.107.80 peaked at 483 MB), and HaGeZi advises 2 GB for AdGuard Home with its full threat list. dnsmasq with
-adblock-lean needs a fraction of that, but did not give us the same result out of the box. This project puts the
-missing pieces together:
-
-| What we missed | What adblock-lean-plus does |
+| | |
 |---|---|
-| 📋 *AdGuard DNS filter* and *Popup Hosts* come in AdGuard syntax only; with adblock-lean 0.8.1 we had to convert them by hand into a file that never updated | reads AdGuard-syntax lists directly, exceptions included |
-| ⏱️ A window without filtering after every reboot | optional early boot filter: the saved blocklist is loaded before dnsmasq starts |
-| 🖱️ The existing LuCI app was written for adblock-lean 0.8.1 | reworked pages: subscriptions you can switch off, AdGuard's list catalog, status, which list failed to download, router resources, backup |
-| 🔐 Encrypted DNS set up by hand | the installer adds three DoH proxies, switches dnsmasq to them and rolls back if DNS stops working |
-| 🚪 Devices that skip the filter with their own encrypted DNS | an optional switch, off by default: blocks public DoH/DoT servers by name and port 853, and takes back exactly what it added ([details](#blocking-encrypted-dns-bypass-switch)) |
-| 📦 Several projects to install and wire together | one installer that looks at your router, asks, shows the plan and then installs |
-| ⬆️ `sysupgrade` forgets the setup | scripts, settings, web pages and a blocklist kept on flash are kept while "start at boot" is on (untested on a real upgrade, see [Requirements](#-requirements)) |
+| 🧠 **Light** | 1.2 million blocked domains in about 100 MB of RAM, or about 27 MB with the experimental [native engine](#-native-engine-experimental-flint-2-only) (Flint 2 only); DNS, blocking and encrypted DNS together. AdGuard Home took 160–480 MB in our comparison |
+| 📋 **Any list** | HaGeZi, OISD, AdGuard lists (AdGuard syntax with exceptions), hosts files, plain domain lists; AdGuard's list catalog built in |
+| 🖱️ **LuCI pages** | status, lists you can switch off without deleting, which list failed to download and why, router memory, "would this domain be blocked?", backup and import |
+| 📊 **Statistics** (optional) | queries and blocks per hour, top blocked names, busiest devices, upstream answer times, a searchable query log; with the native engine it also shows which list blocked a name ([details](#statistics-and-query-log)) |
+| 🚪 **Encrypted DNS bypass** (optional) | one switch stops devices from going around the filter with their own DoH/DoT ([details](#blocking-encrypted-dns-bypass-switch)) |
+| 🔐 **Encrypted upstream** (suggested) | three DoH servers (Cloudflare, AdGuard unfiltered, Quad9); the fastest is used, a failing one is skipped |
+| ⏱️ **No gap after reboot** | optional: the saved blocklist is loaded before dnsmasq starts, so filtering works from the first answer |
+| 📦 **One installer** | looks at your router, asks, shows the plan, installs; checks DNS afterwards and rolls back if it stops working |
+| 🔄 **Updates itself** | lists once a day; on routers with 512 MB of RAM or more the old list keeps filtering until the new one has been tested |
 
-**What you give up** compared with AdGuard Home: per-client settings. Blocking is silent by default: dnsmasq does not log
-queries and adblock-lean logs only its own updates; counters, top lists and a query log are optional
-([Statistics](#statistics-and-query-log)).
+Everything optional is off by default; without statistics no query is logged. What you give up compared with AdGuard Home: per-client rules.
 
-## 📊 Measurements
+## 📊 Numbers
 
-All on one router: GL.iNet GL-MT6000 (4 × Cortex-A53, 1 GB RAM), OpenWrt 25.12.
+GL.iNet GL-MT6000 (Flint 2, 4 × Cortex-A53, 1 GB RAM), OpenWrt 25.12, DoH upstreams. adblock-lean-plus: about 1.2
+million blocked domains (HaGeZi Pro++ and TIF, OISD big, AdGuard lists). AdGuard Home: the side-by-side comparison
+with seven lists described below.
 
-### Against AdGuard Home
+| | AdGuard Home | adblock-lean-plus (dnsmasq) | adblock-lean-plus (native engine) |
+|---|---|---|---|
+| 🧠 RAM: DNS, blocking and DoH together | 162–483 MB | about 100 MB | **about 27 MB** |
+| 📊 Statistics and query log | included | +8.5 MB, 0.2 % CPU | inside the filter, log capped at about 2 MB |
+| ⚡ Answer time, cached / blocked (median, from a LAN client) | 3 ms / 3–4 ms | 2 ms / 2 ms | not measured from a client (the filter's own work: about 0.2 ms) |
+| 🔄 Full list update | in the background | about 50 s, once a day | about 50 s, once a day |
+
+With the dnsmasq engine RAM grows with the list size; with the native engine the list costs 8 bytes per name and the
+filter's cache and query log are capped, so it stays flat (about 16 MB for the filter after a day of traffic).
+HaGeZi advises 2 GB of RAM for AdGuard Home with its full threat list.
+
+<details>
+<summary><b>How these were measured, and other engines we tried</b></summary>
+
+#### Against AdGuard Home
 
 The same seven blocklists in both (AdGuard DNS filter, AdGuard Popup Hosts, HaGeZi Pro++, TIF medium, three HaGeZi
 "native" lists), DoH upstreams in both. adblock-lean-plus ran on a second dnsmasq instance next to AdGuard Home; DNS
@@ -59,31 +71,7 @@ benchmark from a LAN client.
 AdGuard Home latencies come from runs of 0.107.80 and 1.0.0. The web UI figure was measured before the resources block
 was added to the status page.
 
-### In daily use
-
-The same router on 28 November 2026, with 1,224,858 domains (HaGeZi Pro++ and TIF full, OISD big, AdGuard lists):
-
-| | |
-|---|---|
-| 🧠 dnsmasq, blocklist included | 91 MB |
-| 🔐 three DoH proxies | 9 MB |
-| 🟢 memory still available | 715 MB of 986 MB |
-| 💾 saved blocklist on flash | 8.9 MB, compressed |
-| 🔄 full list update | 49 s |
-| ♻️ reboot | DNS back after about 60 s, filtered from the first answer, and no unfiltered answer while it shuts down |
-
-### With the native engine (experimental)
-
-The same router, `engine="native"` (see [Native engine](#-native-engine-experimental-flint-2-only)), 1.21 million names
-on 6 December 2026, statistics and query log on:
-
-| | dnsmasq engine | native engine |
-|---|---|---|
-| 🧠 DNS, blocking and DoH together | 113 MB (1.4 million names, measured earlier) | **22 MB** |
-| of which the filter / dnsmasq | dnsmasq 91–104 MB | filter 10–12 MB, dnsmasq 1 MB |
-| 📈 Growth | grows with the list | the filter went from 10.2 MB at start to about 12 MB in the first hours of traffic, while its cache (at most 4096 answers, 1–2 MB) and query log (at most 20,000 queries, about 2 MB) fill up; both are capped, so it should level off around 15 MB (an estimate: the 24 hour curve is being recorded) |
-
-### Other engines we tried
+#### Other engines we tried
 
 The pilot before the fork, same lists, DoH through `https-dns-proxy`:
 
@@ -96,22 +84,18 @@ The pilot before the fork, same lists, DoH through `https-dns-proxy`:
 
 CPU was no argument against AdGuard Home in our runs (13.9 s, measured at another time); the gain is memory.
 
+</details>
+
 ## 📸 Screenshots
 
-| Status | Router resources |
+| Status | Statistics (optional) |
 |---|---|
-| [![Status](docs/screenshots/overview.png)](docs/screenshots/overview.png) | [![Router resources](docs/screenshots/resources.png)](docs/screenshots/resources.png) |
-| **Subscriptions** | **AdGuard Home's list catalog** |
-| [![Subscriptions](docs/screenshots/subscriptions.png)](docs/screenshots/subscriptions.png) | [![Catalog](docs/screenshots/adguard-catalog.png)](docs/screenshots/adguard-catalog.png) |
+| [![Status](docs/screenshots/overview.png)](docs/screenshots/overview.png) | [![Statistics](docs/screenshots/statistics.png)](docs/screenshots/statistics.png) |
+| **Lists** | **AdGuard Home's list catalog** |
+| [![Lists](docs/screenshots/subscriptions.png)](docs/screenshots/subscriptions.png) | [![Catalog](docs/screenshots/adguard-catalog.png)](docs/screenshots/adguard-catalog.png) |
 
-**Statistics and query log** (optional; native engine: which list blocked a name is under the name)
-
-[![Statistics](docs/screenshots/statistics.png)](docs/screenshots/statistics.png)
-
-Rendered from this repository's view files with data captured from a router running it (LuCI default theme): the
-status page on 2026-12-03, the statistics page on 2026-12-06 in the footstrap theme (counters, charts and blocked names from
-the router, device and allowed names replaced), with the [encrypted DNS switch](#blocking-encrypted-dns-bypass-switch) on, the others on
-2026-11-27. The "Last update" column on the subscriptions page shows how each list's last download went ([List status](#list-status)).
+Rendered from this repository's pages with data from a router running it (footstrap theme; device names in the
+statistics replaced; the catalog in the LuCI default theme).
 
 ## ✅ Requirements
 
@@ -125,10 +109,9 @@ the router, device and allowed names replaced), with the [encrypted DNS switch](
   the DoH proxies there unless you ask for them (`--doh`; they take about 9 MB).
 - LuCI for the web pages (optional).
 
-> ⚠️ **Tested on one router only:** GL.iNet GL-MT6000 (Flint 2), OpenWrt 25.12.6 with `apk`. Also run in x86-64
-> virtual machines with OpenWrt 25.12.6 (`apk`) and 24.10.8 (`opkg`): install, reboot, flash full and a hard reset
-> during an update, a sysupgrade to the stock image of the same release (added packages dropped), uninstall. OpenWrt 23.05, other hardware and a firmware
-> upgrade on a real router are **untested**: save a router backup first, and reports are welcome.
+> ⚠️ Used daily on a GL.iNet GL-MT6000 (Flint 2) with OpenWrt 25.12, and checked in x86-64 VMs with OpenWrt 25.12
+> and 24.10. OpenWrt 23.05, other hardware and a firmware upgrade on a real router have not been tried: save a router
+> backup first. Reports are welcome.
 
 ## 🚀 Install, update, uninstall
 
@@ -165,6 +148,7 @@ done.
 | `--start`, `--enable` | download the lists now; start at boot (`--no-start`, `--no-enable`) |
 | `--upgrade` | replace the scripts of an existing installation, keep configs |
 | `-y`, `--yes` | ask nothing, take the suggested answers |
+| `--native`, `--native-file PATH` | also install the [native engine](#-native-engine-experimental-flint-2-only)'s binary (Flint 2 only); it stays off until switched on |
 | `--dry-run` | check the router and show the plan; change nothing |
 
 </details>
@@ -252,6 +236,9 @@ uci -q delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq re
 
 ## 🔁 If you already run AdGuard Home
 
+<details>
+<summary><b>Moving from AdGuard Home, step by step</b></summary>
+
 AdGuard Home (AGH) and adblock-lean-plus both want to be the router's DNS on port 53, so AGH goes first.
 Two common AGH setups exist; check yours with `netstat -lntup | grep ':53 '`:
 
@@ -316,6 +303,8 @@ block it), normal sites resolve.
 starting now, and no to pointing dnsmasq at the DoH proxies if AGH forwards to dnsmasq. Then do steps 2–3 and, if you
 skipped it, run `adblock-lean-plus-update --use-doh`; filtering starts the moment dnsmasq takes port 53.
 
+</details>
+
 ## 🔧 How it works
 
 ### What happens to your DNS settings
@@ -334,6 +323,9 @@ certificates), and setting the time needs DNS. The time server names are the onl
 The installer does not change dnsmasq's port and does not touch the firewall.
 
 ### DoH upstreams
+
+<details>
+<summary><b>Changing them, what happens if they fail</b></summary>
 
 [`config/https-dns-proxy`](config/https-dns-proxy) runs three proxies on `127.0.0.1:5053/5054/5055`. dnsmasq sends
 each query to the fastest of them and re-tests the others from time to time, so one failing proxy is skipped; there is
@@ -367,7 +359,12 @@ Back to DoH afterwards:
 adblock-lean-plus-update --use-doh
 ```
 
+</details>
+
 ### Lists
+
+<details>
+<summary><b>Formats, what works over DNS, list status, unique entries</b></summary>
 
 - **Formats:** AdGuard syntax (`||domain^`, `@@` exceptions, `$important`, `$badfilter`, blocking `$dnsrewrite`),
   plain domains, hosts files. dnsmasq-format lists are refused (adblock-lean builds that itself).
@@ -408,6 +405,8 @@ deduplication (that step took about 8 s longer for 2 million entries on a GL-MT6
 filtering meanwhile), so the figures change only after the next update and are not shown when `deduplication` is off.
 Domains of your allowlist are counted too, as they are removed only after this step.
 
+</details>
+
 ### Backup and import
 
 LuCI → Services → Adblock-lean-plus, section **Backup**: "Download backup" saves one JSON file with the subscriptions
@@ -420,10 +419,18 @@ setting: importing it leaves both as they are. Not in the file: DNS/DoH settings
 config files (such as allowlist-only mode), and the statistics page's "show the answer times of the upstream servers" (kept in
 the browser). A hand-written update schedule (not "daily at …") is saved but not restored. Importing "start at boot: no" also stops blocking.
 
+<details>
+<summary><b>What the backup contains</b></summary>
+
 This backup is a small JSON file. The router's own backup (System → Backup) is a different thing: with the blocklist
 kept on flash it also contains that blocklist, about 10 MB.
 
+</details>
+
 ### Input limits
+
+<details>
+<summary><b>Allowed characters</b></summary>
 
 List addresses and names are restricted, on the page and again on the router: an `http(s)` URL (up to 500 characters
 of letters, digits and `. _ ~ : / ? % + @ , -`) or a short id such as `hagezi:pro`; a name of up to 80 letters, digits,
@@ -431,14 +438,19 @@ spaces and `. , : ' ( ) / + & _ -` (any alphabet). The local allowlist and block
 (letters, digits, `. _ -`, optionally `*.`) and `#` comments with the same characters as names plus `#` and `*`; the
 domain check takes a plain domain name.
 
+</details>
+
 ### Blocking encrypted DNS bypass (switch)
+
+[![The switch on the Overview page](docs/screenshots/doh-switch.png)](docs/screenshots/doh-switch.png)
 
 Optional and **off by default**: neither the installer nor an update turns it on. Use it if devices in your network
 go around the filter with their own encrypted DNS, e.g. browsers with "secure DNS" (in their default mode they then
 fall back to the router). Switch it in *Services → Adblock-lean-plus → Overview → Block encrypted DNS bypass*, or on
 the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
 
-[![The switch on the Overview page](docs/screenshots/doh-switch.png)](docs/screenshots/doh-switch.png)
+<details>
+<summary><b>How it works, what stops working, what it costs</b></summary>
 
 - **On** adds the list `hagezi:doh` and the firewall rule `firewall.abl_doh_block` (reject tcp/udp 853 forwarded from
   `lan`), then updates the lists. A list or an equivalent rule that you already have is noted as yours.
@@ -464,12 +476,17 @@ the router with `sh /usr/lib/adblock-lean/abl-doh-block.sh on|off|status`.
 - To see whether anything hits the rule: `nft list ruleset | grep Block-DoT` (packet counters since the last firewall
   reload).
 
+</details>
+
 ### Statistics and query log
 
 Optional and **off by default**. *Services → Adblock-lean-plus → Statistics*: the **Statistics** switch (takes effect at once)
 and, while it is on, "Keep the query log" (on by default; off keeps counters and top lists only, without who asked for what)
 and "Show the answer times of the upstream DNS servers" (a setting of the browser). On the router:
 `sh /usr/lib/adblock-lean/abl-stats.sh on counts|log`, `off`, `status`.
+
+<details>
+<summary><b>What is counted, where it is kept, what it costs</b></summary>
 
 - **Counters and top lists:** queries per hour for the last 24 hours (allowed / blocked), how many came from the cache,
   the most blocked names and the busiest devices (merged from hourly top lists: approximate), and how fast the
@@ -493,10 +510,15 @@ and "Show the answer times of the upstream DNS servers" (a setting of the browse
   dnsmasq starts, so there is no extra restart.
 - Several dnsmasq instances are not supported (the switch refuses).
 
+</details>
+
 ### Firewall (optional)
 
 adblock-lean-plus needs no firewall changes: clients use the router as DNS (DHCP option 6) and dnsmasq filters.
 Devices with a hard-coded DNS server (e.g. 8.8.8.8) bypass it; a redirect sends their plain DNS to the router:
+
+<details>
+<summary><b>Redirect plain DNS of devices with a hard-coded server</b></summary>
 
 ```sh
 uci set firewall.dns_redirect=redirect
@@ -513,16 +535,34 @@ Encrypted DNS inside apps and browsers (DoH/DoT) can not be redirected; the
 [switch above](#blocking-encrypted-dns-bypass-switch) blocks the names of public DoH servers and port 853, so most
 browsers fall back to the router.
 
+</details>
+
 ## 🦀 Native engine (experimental, Flint 2 only)
 
-By default dnsmasq holds the whole block list in RAM (~100 MB for 1.3 million names). `engine="native"` replaces that with a
-small Rust filter, `abl-engine` (`aarch64`, built for the GL-MT6000 Flint 2): dnsmasq → filter (`127.0.0.1:5359`: block
-index of 8 bytes per name, cache, upstream choice, statistics) → DoH proxies. dnsmasq then only gets a tiny file.
+By default dnsmasq holds the whole block list in RAM (about 90 MB for 1.2 million names). The native engine replaces
+that with a small Rust filter, `abl-engine`, built for the GL-MT6000 Flint 2 (`aarch64`):
+dnsmasq → filter (`127.0.0.1:5359`) → DoH proxies. The filter keeps the list as 8 bytes per name, has its own cache and
+collects the statistics; dnsmasq stays as the router's DNS with almost nothing loaded.
 
-- **Install the binary:** `sh install.sh --native` (from a release, SHA256 checked) or `--native-file PATH`. Nothing about DNS
-  changes yet: set `engine="native"` in `/etc/adblock-lean/global.conf` and apply the DNS change with
-  `sh /usr/lib/adblock-lean/abl-native-uci.sh apply` (it moves dnsmasq's upstream `server` list to the filter; try it
-  inside a rollback window, see the guarded wrapper of your workflow).
+- **Install the binary:** `adblock-lean-plus-update --native` (downloaded from this project's release, SHA256 checked;
+  a binary you have: `--native-file PATH`). Nothing about DNS changes yet. Later runs of `adblock-lean-plus-update`
+  replace the binary by themselves.
+- **Switch it on** (by hand for now; the filter starts with an empty index and forwards everything until the lists
+  are loaded):
+
+  ```sh
+  sed -i '/^engine=/d' /etc/adblock-lean/global.conf && echo 'engine="native"' >> /etc/adblock-lean/global.conf
+  sh /usr/lib/adblock-lean/abl-native-uci.sh apply   # dnsmasq's upstream servers move to the filter
+  /etc/init.d/abl-engine start && /etc/init.d/dnsmasq restart && /etc/init.d/adblock-lean start
+  ```
+
+- **Back to dnsmasq:** `sh /usr/lib/adblock-lean/abl-native-uci.sh revert`, set `engine="dnsmasq"` in `global.conf`, then
+  `/etc/init.d/dnsmasq restart; /etc/init.d/abl-engine stop; /etc/init.d/abl-engine disable; /etc/init.d/adblock-lean start`
+  (`service adblock-lean disable` does the first steps by itself).
+
+<details>
+<summary><b>Conditions and details</b></summary>
+
 - **Allowed only when:** one blockset, one dnsmasq instance, `noresolv=1`, `https-dns-proxy.dnsmasq_config_update` empty or `-`,
   no other common `server` entries. Otherwise the engine stays `dnsmasq` and says why.
 - `apply` also sets dnsmasq `cachesize` to 0 (the filter has the cache; `revert` puts the old value back) and refuses with `dnssec` on. dnsmasq also adds the client subnet (`add-subnet=32,64`) so that the filter can tell the devices apart: domain-specific servers such as `/pool.ntp.org/1.1.1.1` get the IPv4 address of the asking device (a private one) and, for IPv6 devices, only its /64 prefix (IPv6 devices then count as one per network).
@@ -535,11 +575,12 @@ index of 8 bytes per name, cache, upstream choice, statistics) → DoH proxies. 
   it reads one byte per blocked query, in the query log mode only. The query log shows the list under the
   name; of a name in several lists the first is shown. `abl-engine check --index F --list NAME` prints it too.
 - **Stop / Pause** make the filter forward everything; **Start / Resume** bring blocking back.
-- **Back to dnsmasq:** `sh /usr/lib/adblock-lean/abl-native-uci.sh revert` (also done by `disable`, `uninstall` and, with no
-  binary after a sysupgrade, at boot), then set `engine="dnsmasq"`.
+- `revert` is also done by `disable`, `uninstall` and, with no binary after a sysupgrade, at boot.
 - **If the filter does not start** DNS is closed (SERVFAIL), not open: procd restarts it; see the system log (`abl-engine`).
 - `max_blockset_size_KB` does not apply to the native engine (the index is ~8 bytes per name).
 - The filter runs as its own user `abl-engine`; its control socket is `/var/run/abl-engine/ctl.sock`.
+
+</details>
 
 ## 🛠️ For maintainers
 
