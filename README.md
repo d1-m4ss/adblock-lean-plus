@@ -450,8 +450,8 @@ and "Show the answer times of the upstream DNS servers" (a setting of the browse
   *Allowed · cache* means the answer came from the cache; *Allowed*, from an upstream DNS server (the DoH proxies or any
   other). It shows which device asked for which name: tell the
   people using your network, or keep to counters.
-- Everything is kept by the filter in RAM: at most 20,000 queries (about 2 MB) in the log; it starts anew after a reboot
-  or a restart of the filter. Only the setting is on flash.
+- Everything is kept by the filter in RAM: at most 20,000 queries (about 2 MB) in the log. A restart of the filter keeps
+  the counters and top lists, not the log; a reboot clears all. Only the setting is on flash.
 - Switching restarts the filter: a short outage of DNS.
 
 </details>

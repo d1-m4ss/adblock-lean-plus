@@ -132,6 +132,10 @@ impl Stats {
     }
 
     pub fn record_l(&self, now: u64, client: Option<IpAddr>, qtype: u16, name: &[u8], res: Res, list: Option<std::sync::Arc<str>>) {
+        // the update's own check that the filter blocks: not a query of anyone's
+        if name.ends_with(b"-nat-adblocklean-test.totallybogus") {
+            return;
+        }
         let Ok(mut s) = self.0.lock() else { return };
         let h = now / 3600 * 3600;
         if s.hours.back().map_or(true, |x| x.t != h) {
@@ -364,10 +368,23 @@ impl Stats {
         (s.ring_bytes, s.hours.front().map_or(0, |h| h.t), s.hours.len())
     }
 
-    /// dump for a restart: counters survive a SIGTERM in /tmp (hours only; the ring is not kept)
+    /// dump for a restart: counters and top lists survive a SIGTERM in /tmp (the ring is not kept). One line per hour
+    /// ("t total blocked cached forwarded"), followed by its busiest names and clients ("b|a|c name count").
     pub fn dump_hours(&self) -> String {
         let Ok(s) = self.0.lock() else { return String::new() };
-        s.hours.iter().map(|h| format!("{} {} {} {} {}\n", h.t, h.total, h.blocked, h.cached, h.forwarded)).collect()
+        let mut o = String::new();
+        for h in &s.hours {
+            o += &format!("{} {} {} {} {}\n", h.t, h.total, h.blocked, h.cached, h.forwarded);
+            for (tag, map, n) in [("b", &h.top_b, KEEP_B), ("a", &h.top_a, KEEP_B), ("c", &h.top_c, KEEP_C)] {
+                let mut top = map.clone();
+                keep_top(&mut top, n);
+                for (name, count) in &top {
+                    // the root name is empty: written as "."
+                    o += &format!("{} {} {}\n", tag, if name.is_empty() { "." } else { name }, count);
+                }
+            }
+        }
+        o
     }
     /// the dump with the time it was written ("# <epoch>" first); load refuses one older than an hour
     pub fn dump_state(&self, now: u64) -> String {
@@ -383,9 +400,23 @@ impl Stats {
     }
     pub fn load_hours(&self, text: &str, now: u64) {
         let Ok(mut s) = self.0.lock() else { return };
+        let mut taken = false; // top lines belong to the hour line before them
         for l in text.lines() {
-            let v: Vec<u64> = l.split(' ').filter_map(|x| x.parse().ok()).collect();
-            if v.len() == 5 && v[0] + 25 * 3600 > now && s.hours.back().map_or(true, |x| x.t < v[0]) {
+            let f: Vec<&str> = l.split(' ').collect();
+            if f.len() == 3 && matches!(f[0], "b" | "a" | "c") {
+                if let (true, Ok(count), Some(h)) = (taken, f[2].parse::<u64>(), s.hours.back_mut()) {
+                    let map = match f[0] {
+                        "b" => &mut h.top_b,
+                        "a" => &mut h.top_a,
+                        _ => &mut h.top_c,
+                    };
+                    map.insert(if f[1] == "." { String::new() } else { f[1].to_string() }, count);
+                }
+                continue;
+            }
+            let v: Vec<u64> = f.iter().filter_map(|x| x.parse().ok()).collect();
+            taken = v.len() == 5 && v[0] + 25 * 3600 > now && s.hours.back().map_or(true, |x| x.t < v[0]);
+            if taken {
                 s.hours.push_back(Hour { t: v[0], total: v[1], blocked: v[2], cached: v[3], forwarded: v[4], ..Default::default() });
             }
         }
@@ -498,6 +529,22 @@ mod tests {
         assert!(s.hours.iter().rev().skip(1).all(|h| h.top_b.len() <= KEEP_B), "closed hours keep their top names only");
         assert!(s.hours.back().unwrap().top_b.len() <= NAMES_NOW);
     }
+    #[test]
+    fn top_lists_survive_a_restart_and_the_own_check_is_not_counted() {
+        let t = 1_796_400_000;
+        let st = Stats::new(false, &[]);
+        let c: Option<IpAddr> = "10.0.0.7".parse().ok();
+        st.record(t, c, 1, b"ads.example", Res::Blocked);
+        st.record(t, c, 1, b"ok.example", Res::Forwarded);
+        st.record(t, c, 1, b"01-nat-adblocklean-test.totallybogus", Res::Blocked);
+        let a = Stats::new(false, &[]);
+        a.load_state(&st.dump_state(t + 10), t + 20);
+        let s = a.summary(t + 20, &nohost);
+        assert_eq!(s, st.summary(t + 20, &nohost));
+        assert!(s.contains("ads.example") && s.contains("ok.example") && s.contains("10.0.0.7"), "{}", s);
+        assert!(!s.contains("totallybogus"), "{}", s);
+    }
+
     #[test]
     fn state_file_older_than_an_hour_is_ignored() {
         let st = Stats::new(false, &[]);
