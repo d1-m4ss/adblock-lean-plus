@@ -245,22 +245,25 @@ native_health()
 	return 1
 }
 
-# The md5 of the dnsmasq file that dnsmasq runs with (tmpfs: gone after a reboot, then dnsmasq is restarted once).
+# The md5 of the dnsmasq file that dnsmasq runs with, and the dnsmasq processes which run with it: another restart in
+# between may have loaded another file (tmpfs: gone after a reboot, then dnsmasq is restarted once).
+native_dnsmasq_pids() { pidof dnsmasq | tr ' ' '\n' | sort -n | tr '\n' ' '; }
 native_note_conf()
 {
 	local m
 	get_params "${1}" install_path
-	get_md5 m "${install_path}" && printf '%s\n' "${m}" > "${ABL_RUN_DIR}/native-conf-md5.${1}"
+	get_md5 m "${install_path}" && printf '%s %s\n' "${m}" "$(native_dnsmasq_pids)" > "${ABL_RUN_DIR}/native-conf-md5.${1}"
 }
 
-# True when the file installed now is the one dnsmasq was last started with by an update that passed all checks.
+# True when the file installed now is the one dnsmasq was last started with by an update that passed all checks, and
+# dnsmasq has not been restarted since.
 native_conf_unchanged()
 {
-	local m old
+	local m old pids
 	get_params "${1}" install_path
 	get_md5 m "${install_path}" || return 1
-	read -r old 2>/dev/null < "${ABL_RUN_DIR}/native-conf-md5.${1}" || return 1
-	[ -n "${m}" ] && [ "${old}" = "${m}" ]
+	read -r old pids 2>/dev/null < "${ABL_RUN_DIR}/native-conf-md5.${1}" || return 1
+	[ -n "${m}" ] && [ "${old}" = "${m}" ] && [ "${pids% }" = "$(native_dnsmasq_pids | sed 's/ $//')" ]
 }
 
 # dnsmasq's generated config (from uci) already has this keyword (or uci sets cachesize, which becomes cache-size).
