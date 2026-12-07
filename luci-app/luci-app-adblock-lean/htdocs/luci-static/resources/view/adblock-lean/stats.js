@@ -73,8 +73,23 @@ function niceMax(v) {
 // value (line only) }. kind 'bars': parts stacked; kind 'line': value in ms, null for an hour without data.
 // The axes carry the time (a label every 3 hours) and the values, the title of a slot says what it is.
 // kind 'bars': slot.parts = [[value, colour]...] stacked; 'line': slot.value; 'lines': slot.values[k] drawn in cols[k] (null: no data)
+// the drawing is as wide as its box (720 at least, a narrower box scales it down): text and height stay the same
 function chart(slots, kind, unit, cols) {
-	var W = 720, H = kind === 'bars' ? 190 : 150, L = 44, R = 10, Tp = 8, B = 22, pw = W - L - R, ph = H - Tp - B;
+	var box = E('div'), width = 0;
+	var fit = function() {
+		var w = Math.max(720, box.clientWidth);
+		// a removed or hidden box (width 0) is not drawn again
+		if (w !== width && (box.clientWidth || !width)) dom.content(box, drawChart(width = w, slots, kind, unit, cols));
+	};
+	fit();
+	// a narrowed box gets taller when redrawn: do that outside the observer ("ResizeObserver loop" error)
+	if (window.ResizeObserver) new ResizeObserver(function() {
+		if (box.clientWidth < width) window.requestAnimationFrame(fit); else fit();
+	}).observe(box);
+	return box;
+}
+function drawChart(W, slots, kind, unit, cols) {
+	var H = kind === 'bars' ? 190 : 150, L = 44, R = 10, Tp = 8, B = 22, pw = W - L - R, ph = H - Tp - B;
 	var max = 0;
 	slots.forEach(function(s) {
 		var t = kind === 'bars' ? s.parts.reduce(function(a, p) { return a + p[0]; }, 0) : kind === 'lines' ? Math.max.apply(null, [ 0 ].concat(s.values.map(function(v) { return v || 0; }))) : (s.value || 0);
@@ -126,7 +141,8 @@ function chart(slots, kind, unit, cols) {
 			prev = [ cx, cy ];
 		} else prev = null;
 	});
-	return svg('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-width:760px;display:block' }, kids);
+	// max-height: a wider box does not stretch the first drawing, so redrawing it does not change the box's height
+	return svg('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'display:block;max-height:' + H + 'px' }, kids);
 }
 function legend(items) {
 	return E('div', { 'style': 'font-size:85%;margin:.2em 0 .3em 0' }, items.map(function(i) {
