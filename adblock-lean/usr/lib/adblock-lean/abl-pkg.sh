@@ -22,6 +22,8 @@ DOH_MARK=$CFG/doh-added-by-installer
 DOH_REPLACED=$CFG/doh-replaced.saved
 DOH_LOCK=/tmp/abl-pid-encdns.lock
 DHCP_BAK=/tmp/adblock-lean-plus-dhcp.bak
+UCI_DELTA=/tmp/.uci/dhcp
+UCI_HELD=/tmp/adblock-lean-plus-uci-dhcp.held
 NTP_DNS='1.1.1.1 1.0.0.1'
 NTP_MARK=$CFG/ntp-exceptions-added-by-installer
 FALLBACK_DNS=1.1.1.1
@@ -423,10 +425,12 @@ setup() { # install|upgrade
 
 remove() {
 	echo $$ > "$BUSY_MARK"
-	trap 'rm -f "$BUSY_MARK"' EXIT
+	trap 'rm -f "$BUSY_MARK"; [ ! -f "$UCI_HELD" ] || mv -f "$UCI_HELD" "$UCI_DELTA"' EXIT
 	trap '' HUP PIPE
 	_one=0; use_instance && _one=1
+	# changes someone has not committed yet must not go out with the commits below: set aside until the end
 	_pending=$(uci -q changes dhcp)
+	[ -z "$_pending" ] || mv -f "$UCI_DELTA" "$UCI_HELD" 2>/dev/null
 
 	if [ -f "$CFG/doh-block" ]; then
 		DOH_ACTIVE_CHECK=false sh /usr/lib/adblock-lean/abl-doh-block.sh off >/dev/null 2>&1
