@@ -43,7 +43,9 @@ main() {
 	pkgs=adblock-lean-plus
 	[ ! -d /www/luci-static ] || pkgs="$pkgs luci-app-adblock-lean-plus"
 	# not 'apk add -u': that also upgrades the system packages these depend on
-	apk update && apk add $pkgs && apk upgrade $pkgs || return 1
+	# apk update fails if any feed can not be read, also one that has nothing to do with these packages
+	apk update || echo "WARNING: not every package feed could be read, trying to install anyway"
+	apk add $pkgs && apk upgrade $pkgs || return 1
 	case "$0" in /tmp/get.sh) rm -f "$0" ;; esac
 	return 0
 }
