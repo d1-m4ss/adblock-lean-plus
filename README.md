@@ -1,6 +1,6 @@
 # 🛡️ adblock-lean-plus
 
-**Network-wide ad and tracker blocking for ARM64 (aarch64) OpenWrt routers: small, fast, managed from LuCI.**
+**Network-wide ad and tracker blocking for ARM64 (aarch64) and MT7621 (mipsel_24kc) OpenWrt routers: small, fast, managed from LuCI.**
 
 Every device in your home network (phones, TVs, consoles, laptops) gets ads, trackers and malware domains blocked at
 the router, with no app on the device. Upstream DNS can be encrypted (DoH). A light replacement for AdGuard Home on a router,
@@ -57,7 +57,9 @@ statistics replaced; the catalog in the LuCI default theme).
 
 ## ✅ Requirements
 
-- An **aarch64 (ARM64)** router; other architectures are refused.
+- An **aarch64 (ARM64)** or **mipsel_24kc** router (MediaTek MT7621 and other 32-bit little-endian MIPS targets of
+  OpenWrt); other architectures are refused. On MIPS a list update takes longer (slower CPU), and routers with 128 MB
+  RAM get the medium preset, which is sized for 256 MB: watch the memory on the first update.
 - OpenWrt 25.12 or newer (`apk`), one dnsmasq instance, DNSSEC off.
 - About 6 MB free on `/overlay`; with the blocklist kept on flash 15 MB more. The list preset follows the router's RAM: medium (up to
   512 MB), large (512 MB), huge (1 GB: HaGeZi Pro + TIF full).
@@ -461,8 +463,10 @@ per name, has its own cache and collects the statistics. The package contains it
   `git push origin main v<version>`.
 - Packages: `tools/build-feed.sh` (`apk mkpkg`, no SDK). A tag `v*` builds, signs (secret `APK_SIGN_KEY`) and publishes
   the feed to GitHub Pages. Package scripts: `adblock-lean/usr/lib/adblock-lean/abl-pkg.sh`.
-- The DNS filter: `native/abl-engine` (Rust), built by `.github/workflows/native.yml` (`tools/native-build.sh`); a release carries
-  `abl-engine-aarch64-musl` and `SHA256SUMS`. The binary API (`abl-engine --api`) must match what the scripts need.
+- The DNS filter: `native/abl-engine` (Rust), built by `.github/workflows/native.yml` (`tools/native-build.sh <dir> aarch64|mipsel`); a release carries
+  `abl-engine-aarch64-musl`, `abl-engine-mipsel-musl` and `SHA256SUMS`. mipsel is a tier-3 Rust target: a pinned
+  nightly builds std from source (`-Zbuild-std`) and zig links a static, soft-float, non-PIE musl binary
+  (`native/abl-engine/.cargo/config.toml`); its unit tests run under `qemu-mipsel-static` in CI. The binary API (`abl-engine --api`) must match what the scripts need.
 - adblock-lean's own `update` command is disabled in this fork: it would replace the fork with the upstream version.
 - The `luci-app/` subtree's upstream package feed and `.apk` are not used: that build is for adblock-lean 0.8.x.
 

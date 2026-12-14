@@ -76,3 +76,7 @@ Raw lists may contain `*.domain` entries (`val_entry_regex` accepts them). With 
 **2026-12:** one engine. The DNS filter (`native/abl-engine`) replaced the dnsmasq blockset: the shell merge/pack pipeline,
 the early boot restore of a blockset, the dnsmasq statistics collector and presets mini/small are gone, and the plugin is
 for aarch64 only. Rows above about those describe earlier versions.
+
+**2026-12 (later):** also mipsel_24kc (MT7621). The engine builds for `mipsel-unknown-linux-musl` (32-bit MIPS has no
+64-bit atomics: `native/abl-engine/src/atomic64.rs` puts a lock behind the same calls there); `get.sh` accepts the
+arch and the feed has `apk/mipsel_24kc`.

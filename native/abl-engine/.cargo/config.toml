@@ -1,0 +1,5 @@
+# 32-bit MIPS (OpenWrt mipsel_24kc: MT7621 and other ramips routers). Tier-3 Rust target: built with nightly
+# -Zbuild-std and zig as the linker (soft-float musl), see tools/native-build.sh.
+# A static-PIE binary crashes on its first thread-local access on this target: link a plain static executable.
+[target.mipsel-unknown-linux-musl]
+rustflags = ["-C", "relocation-model=static"]

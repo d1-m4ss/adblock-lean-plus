@@ -1,6 +1,7 @@
 name: native
 
-# Builds and tests the Rust engine (native/abl-engine) and, on a version tag, attaches the router binary and SHA256SUMS to the release.
+# Builds and tests the Rust engine (native/abl-engine) and, on a version tag, attaches the router binaries
+# (aarch64, mipsel) and SHA256SUMS to the release.
 on:
   push:
     tags: ['v*']
@@ -11,6 +12,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # mipsel (MT7621) is a tier-3 Rust target: std is built from source with a pinned nightly, zig links (soft-float musl)
+  ABL_NIGHTLY: nightly-2026-12-12
+  ZIG_PIP: ziglang==0.17.1 cargo-zigbuild==0.24.1
 
 jobs:
   test:
@@ -27,19 +33,57 @@ jobs:
           manifest-path: native/abl-engine/Cargo.toml
           command: check
 
-  build:
-    name: aarch64-musl binary
-    needs: test
+  test-mipsel:
+    name: unit tests on mipsel (QEMU)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$ABL_NIGHTLY" --profile minimal -c rust-src
+          pip install --break-system-packages -q $ZIG_PIP
+          # Ubuntu 24.04 has qemu-user-static (qemu-mipsel-static); newer images only have qemu-user (qemu-mipsel)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static || sudo apt-get install -y -qq qemu-user
+          q=$(command -v qemu-mipsel-static || command -v qemu-mipsel) || { echo "no qemu-mipsel found"; exit 1; }
+          echo "CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_RUNNER=$q" >> "$GITHUB_ENV"
+      - name: cargo test (32-bit MIPS, no 64-bit atomics)
+        working-directory: native/abl-engine
+        run: RUSTUP_TOOLCHAIN="$ABL_NIGHTLY" cargo-zigbuild test --locked --target mipsel-unknown-linux-musl -Zbuild-std
+
+  build:
+    name: ${{ matrix.arch }}-musl binary
+    needs: [test, test-mipsel]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [aarch64, mipsel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Linker for aarch64
+        if: matrix.arch == 'aarch64'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+      - name: Nightly and zig for mipsel
+        if: matrix.arch == 'mipsel'
+        run: |
+          rustup toolchain install "$ABL_NIGHTLY" --profile minimal -c rust-src
+          pip install --break-system-packages -q $ZIG_PIP
       - name: Build and check
-        run: sh tools/native-build.sh dist
+        run: sh tools/native-build.sh dist ${{ matrix.arch }}
+      - name: Smoke test the mipsel binary (QEMU)
+        if: matrix.arch == 'mipsel'
+        run: |
+          # Ubuntu 24.04 has qemu-user-static (qemu-mipsel-static); newer images only have qemu-user (qemu-mipsel)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static || sudo apt-get install -y -qq qemu-user
+          q=$(command -v qemu-mipsel-static || command -v qemu-mipsel) || { echo "no qemu-mipsel found"; exit 1; }
+          printf 'ads.example\n' | "$q" dist/abl-engine-mipsel-musl mkindex /tmp/i.idx
+          "$q" dist/abl-engine-mipsel-musl sum /tmp/i.idx
+          printf '||ads.example^\n' | "$q" dist/abl-engine-mipsel-musl part --format adguard --stats /tmp/s \
+            --allow /tmp/a --imp /tmp/m --skip /tmp/k | grep -qx ads.example
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: abl-engine
+          name: abl-engine-${{ matrix.arch }}
           path: dist/
 
   shell:
@@ -71,8 +115,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: abl-engine
+          pattern: abl-engine-*
+          merge-multiple: true
           path: dist
+      - name: One SHA256SUMS for every binary
+        run: cd dist && sha256sum abl-engine-*-musl > SHA256SUMS && cat SHA256SUMS
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -99,7 +146,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: abl-engine
+          pattern: abl-engine-*
+          merge-multiple: true
           path: dist
       - name: Build and sign the packages
         env:
@@ -111,7 +159,7 @@ jobs:
           trap 'rm -rf "$RUNNER_TEMP/key"' EXIT
           printf '%s\n' "$APK_SIGN_KEY" > "$RUNNER_TEMP/key/key.pem"
           docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/eng:ro" -v "$RUNNER_TEMP/key:/key:ro" -v "$PWD/site:/out" \
-            alpine:3.25 sh /src/tools/build-feed.sh /eng/abl-engine-aarch64-musl /key/key.pem /out
+            alpine:3.25 sh /src/tools/build-feed.sh /eng /key/key.pem /out
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: site
