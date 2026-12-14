@@ -1,3 +1,4 @@
+mod atomic64;
 mod build;
 mod dns;
 mod serve;

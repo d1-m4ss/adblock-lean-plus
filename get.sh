@@ -16,8 +16,8 @@ main() {
 	. /etc/openwrt_release
 	command -v apk >/dev/null || { echo "adblock-lean-plus needs OpenWrt 25.12 or newer (apk)."; return 1; }
 	case "${DISTRIB_ARCH:-}" in
-		aarch64_*) ;;
-		*) echo "adblock-lean-plus is for aarch64 (ARM64) routers only; this one is ${DISTRIB_ARCH:-unknown}."; return 1 ;;
+		aarch64_*|mipsel_24kc) ;;
+		*) echo "adblock-lean-plus is for aarch64 (ARM64) and mipsel_24kc (MT7621) routers only; this one is ${DISTRIB_ARCH:-unknown}."; return 1 ;;
 	esac
 	if [ -e /etc/init.d/adblock-lean ] && ! grep -q '^ABL_UPD_CHANNEL=local-fork' /etc/init.d/adblock-lean; then
 		echo "Another adblock-lean is installed: remove it first (/etc/init.d/adblock-lean uninstall)."; return 1
